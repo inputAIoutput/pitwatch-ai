@@ -61,16 +61,47 @@ class VehicleTelemetrySnapshot(BaseModel):
     pit_stops: int = 0
     last_lap_time: Optional[float] = None
     last_lap_time_formatted: Optional[str] = None
+    tyre_age: int = 0
+    sector1_time: Optional[float] = None
+    sector2_time: Optional[float] = None
+    sector3_time: Optional[float] = None
 
 
 class LiveTelemetryResponse(BaseModel):
     session_key: int
     session_time: float
+    current_lap: int = 1
+    total_laps: int = 62
+    circuit_name: str = "Marina Bay Street Circuit"
     timestamp: Optional[datetime] = None
     track_temperature: Optional[float] = None
     air_temperature: Optional[float] = None
     rainfall: int = 0
     vehicles: List[VehicleTelemetrySnapshot]
+
+
+class UpcomingSessionInfo(BaseModel):
+    name: str
+    circuit: str
+    country: str
+    round: int
+    session_name: str
+    date_start: str
+    countdown_seconds: int
+
+
+class CompletedSessionInfo(BaseModel):
+    id: str
+    name: str
+    circuit: str
+    session_key: int
+
+
+class ActiveUpcomingCalendarResponse(BaseModel):
+    has_active_session: bool = False
+    active_session: Optional[dict] = None
+    next_session: Optional[UpcomingSessionInfo] = None
+    latest_completed_session: Optional[CompletedSessionInfo] = None
 
 
 class VehiclePositionPayload(BaseModel):

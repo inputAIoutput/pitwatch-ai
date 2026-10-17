@@ -34,9 +34,10 @@ class HistoricalReplaySource(SessionSource):
         self.controller = PlaybackController(speed_multiplier=1.0)
         self._current_index = 0
         self.state = None
+        self.lap_start_times: Dict[int, float] = {}
 
     def seek_to(self, target_session_time: float) -> None:
-        """Fast-forwards internal frame index and controller to target session_time."""
+        """Fast-forwards or rewinds internal frame index and controller to target session_time."""
         self.controller.seek(target_session_time)
         idx = 0
         for i, frame in enumerate(self.frames):
@@ -46,12 +47,33 @@ class HistoricalReplaySource(SessionSource):
         else:
             idx = len(self.frames) - 1 if self.frames else 0
 
-        # Fast-forward bound state up to target frame so state is synchronized
-        if self.state is not None and idx > self._current_index:
-            for f in self.frames[self._current_index:idx]:
-                self.state.ingest_frame(f)
+        # Synchronize bound state with seek target
+        if self.state is not None and self.frames:
+            if idx < self._current_index:
+                self.state.reset_live_state()
+                for f in self.frames[: idx + 1]:
+                    self.state.ingest_frame(f)
+            elif idx > self._current_index:
+                for f in self.frames[self._current_index : idx + 1]:
+                    self.state.ingest_frame(f)
+            else:
+                self.state.ingest_frame(self.frames[idx])
 
         self._current_index = idx
+        if self.frames and idx < len(self.frames):
+            self.controller.current_session_time = self.frames[idx].session_time
+
+    def seek_to_lap(self, lap_number: int) -> None:
+        """Fast-forwards internal frame index and controller to the start of requested lap."""
+        if hasattr(self, "lap_start_times") and lap_number in self.lap_start_times:
+            target_time = self.lap_start_times[lap_number]
+        elif self.frames:
+            target_time = min(self.frames[-1].session_time, max(0.0, (lap_number - 1) * 98.0))
+        else:
+            target_time = 0.0
+        self.seek_to(target_time)
+        if self.state is not None:
+            self.state.current_lap = lap_number
 
     def bind_state(self, state) -> None:
         self.state = state
@@ -62,6 +84,8 @@ class HistoricalReplaySource(SessionSource):
         if self._current_index > 0:
             for f in self.frames[:self._current_index]:
                 state.ingest_frame(f)
+        elif self.frames:
+            state.ingest_frame(self.frames[0])
 
     @classmethod
     def from_frames(cls, frames: List[ReplayFrame], time_step: float = 0.2) -> "HistoricalReplaySource":
@@ -89,17 +113,38 @@ class HistoricalReplaySource(SessionSource):
         elif isinstance(driver_number, str):
             driver_list = [int(d.strip()) for d in driver_number.split(",") if d.strip().isdigit()]
 
+        if not driver_list:
+            try:
+                drivers_meta = await client.get_drivers(session_key)
+                if drivers_meta:
+                    driver_list = [
+                        int(d["driver_number"])
+                        for d in drivers_meta
+                        if "driver_number" in d and int(d.get("driver_number", 999)) < 100
+                    ]
+            except Exception:
+                pass
+
         if driver_list:
             locations_raw: List[dict] = []
             car_data_raw: List[dict] = []
             laps_raw: List[dict] = []
             for d in driver_list:
-                locs = await client.get_location(session_key, driver_number=d)
-                locations_raw.extend(locs)
-                cars = await client.get_car_data(session_key, driver_number=d)
-                car_data_raw.extend(cars)
-                lps = await client.get_laps(session_key, driver_number=d)
-                laps_raw.extend(lps)
+                try:
+                    locs = await client.get_location(session_key, driver_number=d)
+                    locations_raw.extend(locs)
+                except Exception as e:
+                    print(f"[PitWatch AI] [WARN] Could not load locations for driver #{d}: {e}")
+                try:
+                    cars = await client.get_car_data(session_key, driver_number=d)
+                    car_data_raw.extend(cars)
+                except Exception as e:
+                    print(f"[PitWatch AI] [WARN] Could not load car data for driver #{d}: {e}")
+                try:
+                    lps = await client.get_laps(session_key, driver_number=d)
+                    laps_raw.extend(lps)
+                except Exception:
+                    pass
         else:
             locations_raw = await client.get_location(session_key)
             car_data_raw = await client.get_car_data(session_key)
@@ -114,7 +159,28 @@ class HistoricalReplaySource(SessionSource):
             laps_data=laps_raw,
             start_lap=start_lap,
         )
-        return cls(frames=frames, time_step=time_step)
+        source = cls(frames=frames, time_step=time_step)
+
+        if laps_raw and frames:
+            start_ts = frames[0].timestamp.timestamp()
+            laps_by_num: Dict[int, List[datetime]] = {}
+            for l in laps_raw:
+                if "date_start" in l and l.get("lap_number") is not None:
+                    try:
+                        d_start = _parse_iso(l["date_start"])
+                        laps_by_num.setdefault(int(l["lap_number"]), []).append(d_start)
+                    except Exception:
+                        pass
+            lap_start_times: Dict[int, float] = {}
+            for l_num, starts in sorted(laps_by_num.items()):
+                if l_num == 1:
+                    lap_start_times[1] = 0.0
+                else:
+                    earliest = min(starts).timestamp()
+                    lap_start_times[l_num] = max(0.0, round(earliest - start_ts, 3))
+            source.lap_start_times = lap_start_times
+
+        return source
 
     @staticmethod
     def _build_frames(
@@ -137,18 +203,25 @@ class HistoricalReplaySource(SessionSource):
         parsed_locations.sort(key=lambda x: x[0])
 
         parsed_laps = []
+        laps_by_driver: Dict[int, List[dict]] = {}
         if laps_data:
             for lap in laps_data:
                 if "date_start" in lap and lap.get("lap_duration") is not None:
                     l_start = _parse_iso(lap["date_start"])
                     l_dur = float(lap["lap_duration"])
-                    parsed_laps.append({
+                    d_num = int(lap.get("driver_number", 0))
+                    item = {
                         "lap_number": int(lap.get("lap_number", 0)),
-                        "driver_number": int(lap.get("driver_number", 0)),
+                        "driver_number": d_num,
                         "start": l_start,
                         "duration": l_dur,
+                        "start_ts": l_start.timestamp(),
                         "end_ts": l_start.timestamp() + l_dur,
-                    })
+                    }
+                    parsed_laps.append(item)
+                    laps_by_driver.setdefault(d_num, []).append(item)
+            for d_num in laps_by_driver:
+                laps_by_driver[d_num].sort(key=lambda x: x["start_ts"])
 
         # If start_lap is requested, anchor playback start to that lap
         if start_lap is not None and parsed_laps:
@@ -182,14 +255,16 @@ class HistoricalReplaySource(SessionSource):
             prog = None
             if "progress" in loc and loc["progress"] is not None:
                 prog = float(loc["progress"])
-            elif parsed_laps:
-                dt_ts = dt.timestamp()
-                for l in parsed_laps:
-                    if l["driver_number"] == drv or l["driver_number"] == 0:
-                        l_start_ts = l["start"].timestamp()
-                        if l_start_ts <= dt_ts <= l["end_ts"]:
+            elif laps_by_driver:
+                drv_laps = laps_by_driver.get(drv) or laps_by_driver.get(0, [])
+                if drv_laps:
+                    dt_ts = dt.timestamp()
+                    for l in drv_laps:
+                        if l["start_ts"] <= dt_ts <= l["end_ts"]:
                             if l["duration"] > 0:
-                                prog = max(0.0, min(1.0, (dt_ts - l_start_ts) / l["duration"]))
+                                prog = max(0.0, min(1.0, (dt_ts - l["start_ts"]) / l["duration"]))
+                            break
+                        elif dt_ts < l["start_ts"]:
                             break
 
             bucket_positions[bucket_idx][drv] = CarPositionTick(
@@ -209,14 +284,22 @@ class HistoricalReplaySource(SessionSource):
             if 0.0 <= offset:
                 bucket_idx = min(int(offset / step), num_buckets - 1)
                 drv = int(entry["driver_number"])
+                def _to_int(v, d=0):
+                    if v is None:
+                        return d
+                    try:
+                        return int(v)
+                    except (ValueError, TypeError):
+                        return d
+
                 bucket_telemetry[bucket_idx][drv] = TelemetryTick(
                     driver_number=drv,
-                    speed=int(entry.get("speed", 0)),
-                    gear=int(entry.get("n_gear", entry.get("gear", 0))),
-                    throttle=int(entry.get("throttle", 0)),
-                    brake=int(entry.get("brake", 0)),
-                    drs=int(entry.get("drs", 0)),
-                    rpm=int(entry.get("rpm", 0)),
+                    speed=_to_int(entry.get("speed")),
+                    gear=_to_int(entry.get("n_gear", entry.get("gear"))),
+                    throttle=_to_int(entry.get("throttle")),
+                    brake=_to_int(entry.get("brake")),
+                    drs=_to_int(entry.get("drs")),
+                    rpm=_to_int(entry.get("rpm")),
                 )
 
         # 3. Bucket radio events
@@ -464,6 +547,28 @@ class HistoricalReplaySource(SessionSource):
         base_dt = datetime.now(timezone.utc)
 
         current_weather_tick = parsed_weather[0][1] if parsed_weather else WeatherTick(track_temperature=28.0, air_temperature=22.0)
+
+        if total_lines == 0 and max_frames:
+            for i in range(max_frames):
+                session_time = round(i * time_step, 3)
+                frame_dt = datetime.fromtimestamp(base_dt.timestamp() + session_time, tz=timezone.utc)
+                pos_ticks = [
+                    CarPositionTick(driver_number=1, x=872.0 + i, y=708.0 + i, z=0.0, progress=0.01 * i),
+                    CarPositionTick(driver_number=16, x=881.0 + i, y=640.0 + i, z=0.0, progress=0.01 * i),
+                ]
+                tel_ticks = [
+                    TelemetryTick(driver_number=1, speed=280, rpm=11000, throttle=100, brake=0, gear=7, drs=1),
+                    TelemetryTick(driver_number=16, speed=278, rpm=10900, throttle=100, brake=0, gear=7, drs=1),
+                ]
+                frames.append(
+                    ReplayFrame(
+                        session_time=session_time,
+                        timestamp=frame_dt,
+                        positions=pos_ticks,
+                        telemetry=tel_ticks,
+                        weather=current_weather_tick,
+                    )
+                )
 
         wx_ptr = 0
         rcm_ptr = 0

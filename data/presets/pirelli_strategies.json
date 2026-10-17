@@ -257,5 +257,59 @@
         ]
       }
     ]
+  },
+  "singapore": {
+    "circuit_name": "Marina Bay Street Circuit",
+    "circuit_key": "singapore",
+    "total_laps": 62,
+    "pit_transit_loss_seconds": 28.5,
+    "strategies": [
+      {
+        "strategy_id": "SINGAPORE_1STOP_M_H",
+        "name": "Pirelli Optimal (1-Stop Medium-Hard)",
+        "stops": 1,
+        "is_fastest": true,
+        "delta_seconds": 0.0,
+        "pit_window": [24, 30],
+        "stints": [
+          {"stint_index": 1, "compound": "MEDIUM", "start_lap": 1, "end_lap": 27},
+          {"stint_index": 2, "compound": "HARD", "start_lap": 28, "end_lap": 62}
+        ]
+      },
+      {
+        "strategy_id": "SINGAPORE_2STOP_S_M_H",
+        "name": "Pirelli Alternative (2-Stop Soft-Medium-Hard)",
+        "stops": 2,
+        "is_fastest": false,
+        "delta_seconds": 3.4,
+        "pit_window": [14, 18],
+        "stints": [
+          {"stint_index": 1, "compound": "SOFT", "start_lap": 1, "end_lap": 16},
+          {"stint_index": 2, "compound": "MEDIUM", "start_lap": 17, "end_lap": 38},
+          {"stint_index": 3, "compound": "HARD", "start_lap": 39, "end_lap": 62}
+        ]
+      }
+    ]
+  },
+  "marina bay": {
+    "circuit_name": "Marina Bay Street Circuit",
+    "circuit_key": "singapore",
+    "total_laps": 62,
+    "pit_transit_loss_seconds": 28.5,
+    "strategies": [
+      {
+        "strategy_id": "SINGAPORE_1STOP_M_H",
+        "name": "Pirelli Optimal (1-Stop Medium-Hard)",
+        "stops": 1,
+        "is_fastest": true,
+        "delta_seconds": 0.0,
+        "pit_window": [24, 30],
+        "stints": [
+          {"stint_index": 1, "compound": "MEDIUM", "start_lap": 1, "end_lap": 27},
+          {"stint_index": 2, "compound": "HARD", "start_lap": 28, "end_lap": 62}
+        ]
+      }
+    ]
   }
 }
+

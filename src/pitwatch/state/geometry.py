@@ -20,6 +20,8 @@ CIRCUIT_PRESETS: Dict[str, CircuitBounds] = {
     "abu dhabi": CircuitBounds(min_x=-4000.0, max_x=4000.0, min_y=-3000.0, max_y=3000.0),
     "kuala lumpur": CircuitBounds(min_x=-5500.0, max_x=6800.0, min_y=-6000.0, max_y=4200.0),
     "sepang": CircuitBounds(min_x=-5500.0, max_x=6800.0, min_y=-6000.0, max_y=4200.0),
+    "singapore": CircuitBounds(min_x=-13500.0, max_x=1500.0, min_y=-5200.0, max_y=4400.0),
+    "marina bay": CircuitBounds(min_x=-13500.0, max_x=1500.0, min_y=-5200.0, max_y=4400.0),
 }
 
 
@@ -247,9 +249,61 @@ CIRCUIT_WAYPOINTS: Dict[str, List[Tuple[float, float]]] = {
         (-100.0, -1050.0),    # La Rascasse (Turn 15 right hairpin)
         (-250.0, -1120.0),    # Antony Noghès (Turn 16 onto pit straight)
     ],
+    # Marina Bay Street Circuit (Singapore Grand Prix): 4.940 km, 19 turns
+    "singapore": [
+        (1016.0, -230.0),     # Start/Finish main straight
+        (794.0, 1269.0),      # Approaching T1
+        (601.0, 2865.0),      # Pit straight exit
+        (330.0, 3549.0),      # Braking for T1 Sheares
+        (-263.0, 3748.0),     # T1 Sheares entry
+        (-928.0, 4053.0),     # T2 Sheares apex
+        (-1146.0, 3562.0),    # T3 Sheares exit
+        (-880.0, 2400.0),     # T4 Republic Blvd
+        (-467.0, 1098.0),     # Descent towards T5
+        (-766.0, 273.0),      # T5 Raffles Blvd right
+        (-2003.0, 191.0),     # Raffles Blvd straight (DRS 2)
+        (-3433.0, 308.0),     # T6 kink
+        (-5205.0, 508.0),     # Raffles Blvd speed trap
+        (-6795.0, 1350.0),    # Braking for Memorial Corner
+        (-7932.0, 2067.0),    # T7 Memorial Corner entry
+        (-8533.0, 2037.0),    # T7 Memorial Corner apex
+        (-9083.0, 1203.0),    # Run to Stamford
+        (-9442.0, 555.0),     # T8 Stamford entry
+        (-9764.0, 649.0),     # T8 Stamford apex
+        (-10248.0, 1234.0),   # Run to Padang
+        (-10763.0, 1624.0),   # T9 Padang entry
+        (-11251.0, 1544.0),   # T9 Padang apex
+        (-11971.0, 334.0),    # Run down St Andrew's Rd
+        (-12772.0, -1061.0),  # T10 Singapore Sling
+        (-13216.0, -2028.0),  # T11 Anderson Bridge entry
+        (-12801.0, -2611.0),  # T12 Anderson Bridge exit
+        (-12253.0, -2994.0),  # Approaching Fullerton
+        (-11992.0, -3767.0),  # T13 Fullerton hairpin entry
+        (-11243.0, -4439.0),  # T13 Fullerton hairpin apex
+        (-10893.0, -4883.0),  # T13 Fullerton hairpin exit
+        (-10629.0, -4726.0),  # Esplanade Drive (DRS 3)
+        (-10518.0, -4135.0),  # Run to Connaught
+        (-10292.0, -2819.0),  # Esplanade Drive mid
+        (-9969.0, -1248.0),   # Braking for Connaught
+        (-9538.0, -56.0),     # T14 Connaught entry
+        (-9169.0, 103.0),     # T14 Connaught apex
+        (-8497.0, -428.0),    # T15 Raffles Ave entry
+        (-7567.0, -1188.0),   # T16 Bay Straight (DRS 4)
+        (-6331.0, -1467.0),   # Raffles Ave straight
+        (-4657.0, -1574.0),   # Bay section straight
+        (-3101.0, -1628.0),   # Bay section exit
+        (-2512.0, -1814.0),   # T16 entry
+        (-2202.0, -2424.0),   # T17 Waterfront chicane
+        (-1517.0, -2608.0),   # T18 left kink
+        (-367.0, -2643.0),    # T19 entry
+        (848.0, -2371.0),     # T19 exit onto main straight
+        (1168.0, -1311.0),    # Pit straight
+    ],
 }
 # Alias mapping for circuit name lookups
 CIRCUIT_WAYPOINTS["kuala lumpur"] = CIRCUIT_WAYPOINTS["sepang"]
+CIRCUIT_WAYPOINTS["marina bay"] = CIRCUIT_WAYPOINTS["singapore"]
+CIRCUIT_WAYPOINTS["marina bay street circuit"] = CIRCUIT_WAYPOINTS["singapore"]
 
 
 class CoordinateNormalizer:

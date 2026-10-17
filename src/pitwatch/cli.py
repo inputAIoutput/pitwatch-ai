@@ -58,8 +58,8 @@ async def main():
     args = parse_args()
     client = OpenF1Client(api_token=args.token)
 
-    session_key = 11731 if args.live else 9558
-    circuit_name = "Kuala Lumpur" if args.live else "Silverstone"
+    session_key = 11731 if args.live else 11388
+    circuit_name = "Kuala Lumpur" if args.live else "Marina Bay Street Circuit"
 
     if args.session is not None:
         session_key = args.session
@@ -73,6 +73,8 @@ async def main():
             circuit_name = "Circuit de Monaco"
         elif session_key == 9598:
             circuit_name = "Autodromo Nazionale Monza"
+        elif session_key in (9606, 11388):
+            circuit_name = "Marina Bay Street Circuit"
         else:
             circuit_name = f"Session {session_key}"
     elif args.race is not None:
@@ -92,6 +94,9 @@ async def main():
         elif "monza" in clean_race:
             session_key = 9598
             circuit_name = "Autodromo Nazionale Monza"
+        elif "singapore" in clean_race or "marina" in clean_race:
+            session_key = 11388 if args.year == 2026 else 9606
+            circuit_name = "Marina Bay Street Circuit"
     elif args.round == 24:
         session_key = 9662
         circuit_name = "Yas Marina Circuit"
@@ -117,11 +122,34 @@ async def main():
         stints_raw = await client.get_stints(session_key=session_key)
         state.load_stints(stints_raw)
         try:
+            intervals_raw = await client.get_intervals(session_key=session_key)
+            state.load_intervals(intervals_raw)
+        except Exception:
+            pass
+        try:
             positions_raw = await client.get_positions(session_key=session_key)
             state.load_positions(positions_raw)
         except Exception:
             pass
-        for drv_id in target_drivers:
+        try:
+            weather_raw = await client.get_weather(session_key=session_key)
+            if weather_raw:
+                latest_w = weather_raw[-1]
+                from pitwatch.models.frame import WeatherTick
+                wtick = WeatherTick(
+                    air_temperature=float(latest_w.get("air_temperature", 30.0)),
+                    track_temperature=float(latest_w.get("track_temperature", 35.0)),
+                    humidity=float(latest_w.get("humidity", 70.0)),
+                    rainfall=int(latest_w.get("rainfall", 0)),
+                    wind_speed=float(latest_w.get("wind_speed", 2.0)),
+                    wind_direction=int(latest_w.get("wind_direction", 0)),
+                )
+                state.weather = wtick
+                state.weather_evaluator.record_weather(wtick, 0.0)
+        except Exception:
+            pass
+        laps_to_fetch = target_drivers if target_drivers is not None else list(state.drivers.keys())[:10]
+        for drv_id in laps_to_fetch:
             try:
                 laps_raw = await client.get_laps(session_key=session_key, driver_number=drv_id)
                 state.load_laps(laps_raw)
@@ -190,7 +218,7 @@ async def main():
         source.controller.play()
 
     if args.serve:
-        app = create_app(session_state=state)
+        app = create_app(session_state=state, playback_source=source)
 
         async def stream_background():
             try:

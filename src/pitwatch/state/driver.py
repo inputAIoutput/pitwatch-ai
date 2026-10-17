@@ -95,6 +95,9 @@ class DriverState:
         self.interval_ahead = 0.0
         self.last_known_interval_ahead: Optional[float] = None
         self.last_lap_time: Optional[float] = None
+        self.sector1_time: Optional[float] = None
+        self.sector2_time: Optional[float] = None
+        self.sector3_time: Optional[float] = None
         self.best_lap_time: Optional[float] = None
         self.is_retired: bool = False
         self.in_pit: bool = False

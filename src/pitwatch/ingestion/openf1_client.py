@@ -31,13 +31,24 @@ class OpenF1Client:
                 return json.load(f)
 
         url = f"{self.BASE_URL}/{endpoint}"
+        import asyncio
+        data = []
         async with httpx.AsyncClient(headers=self.headers, timeout=30.0) as client:
-            response = await client.get(url, params=params)
-            response.raise_for_status()
-            data = response.json()
+            for attempt in range(3):
+                response = await client.get(url, params=params)
+                if response.status_code == 429:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                if response.status_code == 200:
+                    data = response.json()
+                    break
+                response.raise_for_status()
+            else:
+                return []
 
-        with open(cache_path, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+        if data:
+            with open(cache_path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
 
         return data
 
@@ -140,5 +151,18 @@ class OpenF1Client:
         if bypass_cache:
             return await self._fetch_live("position", params)
         return await self._fetch_cached("position", params)
+
+    async def get_intervals(
+        self,
+        session_key: int,
+        driver_number: Optional[int] = None,
+        bypass_cache: bool = False,
+    ) -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {"session_key": session_key}
+        if driver_number is not None:
+            params["driver_number"] = driver_number
+        if bypass_cache:
+            return await self._fetch_live("intervals", params)
+        return await self._fetch_cached("intervals", params)
 
 

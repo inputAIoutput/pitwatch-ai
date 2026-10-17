@@ -111,12 +111,45 @@ class LiveSessionState:
         self.stints_by_driver: Dict[int, List[dict]] = {}
         self.laps_by_driver: Dict[int, List[dict]] = {}
         self.positions_by_driver: Dict[int, List[dict]] = {}
+        self.intervals_by_driver: Dict[int, List[dict]] = {}
         self.team_radios: List[dict] = []
         self.race_control_messages: List[dict] = []
         self.fastest_lap: Optional[FastestLapRecord] = None
         self.overtake_enabled: bool = False
 
-        if circuit_name.lower() in ("kuala lumpur", "sepang") or session_key in (11730, 11731):
+        if self.circuit_name.lower() in ("kuala lumpur", "sepang") or self.session_key in (11730, 11731):
+            self.weather_evaluator.record_race_control(
+                {"Message": "START PROCEDURE DELAYED - RAIN & STANDING WATER", "Flag": "RED"},
+                0.0,
+            )
+
+    def reset_live_state(self) -> None:
+        """Resets dynamic tracking state back to session start (Lap 1, 0.0s)."""
+        self.current_session_time = 0.0
+        self.current_lap = 1
+        self.leaderboard = []
+        self.fastest_lap = None
+        for drv in self.drivers.values():
+            drv.current_position = drv.grid_position or 0
+            drv.current_lap = 1
+            drv.tyre_age_laps = 0
+            drv.gap_to_leader = 0.0
+            drv.last_known_gap_to_leader = None
+            drv.interval_ahead = 0.0
+            drv.last_known_interval_ahead = None
+            drv.last_lap_time = None
+            drv.sector1_time = None
+            drv.sector2_time = None
+            drv.sector3_time = None
+            drv.in_pit = False
+            drv.pit_stops = 0
+            drv.latest_position = None
+            drv.latest_telemetry = None
+            drv.rolling_laps.clear()
+            self._apply_stint_for_driver(drv.driver_number)
+        self._recalculate_leaderboard()
+
+        if self.circuit_name.lower() in ("kuala lumpur", "sepang") or self.session_key in (11730, 11731):
             self.weather_evaluator.record_race_control(
                 {"Message": "START PROCEDURE DELAYED - RAIN & STANDING WATER", "Flag": "RED"},
                 0.0,
@@ -788,14 +821,77 @@ class LiveSessionState:
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             dur = float(lap["lap_duration"])
+            s1 = float(lap["duration_sector_1"]) if lap.get("duration_sector_1") is not None else None
+            s2 = float(lap["duration_sector_2"]) if lap.get("duration_sector_2") is not None else None
+            s3 = float(lap["duration_sector_3"]) if lap.get("duration_sector_3") is not None else None
             self.laps_by_driver[drv].append({
                 "lap_number": int(lap.get("lap_number", 1)),
                 "date_start": dt,
                 "end_ts": dt.timestamp() + dur,
                 "lap_duration": dur,
+                "duration_sector_1": s1,
+                "duration_sector_2": s2,
+                "duration_sector_3": s3,
             })
         for drv, l_list in self.laps_by_driver.items():
             l_list.sort(key=lambda x: x["lap_number"])
+
+    def load_intervals(self, intervals_data: List[dict]) -> None:
+        """Loads and indexes interval records per driver chronologically."""
+        self.intervals_by_driver = {}
+        for entry in intervals_data:
+            drv_num = int(entry.get("driver_number", 0))
+            if drv_num <= 0:
+                continue
+            if "date" in entry and entry["date"]:
+                try:
+                    dt = datetime.fromisoformat(entry["date"])
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    ts = dt.timestamp()
+                except Exception:
+                    continue
+                if drv_num not in self.intervals_by_driver:
+                    self.intervals_by_driver[drv_num] = []
+
+                gap_val = None
+                if entry.get("gap_to_leader") is not None:
+                    try:
+                        gap_val = float(entry["gap_to_leader"])
+                    except (ValueError, TypeError):
+                        pass
+
+                inter_val = None
+                if entry.get("interval") is not None:
+                    try:
+                        inter_val = float(entry["interval"])
+                    except (ValueError, TypeError):
+                        pass
+
+                self.intervals_by_driver[drv_num].append({
+                    "timestamp": ts,
+                    "gap_to_leader": gap_val,
+                    "interval": inter_val,
+                })
+            else:
+                # Direct static snapshot entry without timestamp (e.g. test fixtures)
+                if drv_num in self.drivers:
+                    drv = self.drivers[drv_num]
+                    if entry.get("gap_to_leader") is not None:
+                        try:
+                            drv.gap_to_leader = float(entry["gap_to_leader"])
+                            drv.last_known_gap_to_leader = drv.gap_to_leader
+                        except (ValueError, TypeError):
+                            pass
+                    if entry.get("interval") is not None:
+                        try:
+                            drv.interval_ahead = float(entry["interval"])
+                            drv.last_known_interval_ahead = drv.interval_ahead
+                        except (ValueError, TypeError):
+                            pass
+
+        for drv, i_list in self.intervals_by_driver.items():
+            i_list.sort(key=lambda x: x["timestamp"])
 
     def _apply_stint_for_driver(self, driver_number: int) -> None:
         drv = self.drivers.get(driver_number)
@@ -891,10 +987,38 @@ class LiveSessionState:
                     last_completed = completed_laps[-1]
                     drv.last_lap_time = last_completed["lap_duration"]
                     drv.current_lap = last_completed["lap_number"] + 1
+                    drv.sector1_time = last_completed.get("duration_sector_1")
+                    drv.sector2_time = last_completed.get("duration_sector_2")
+                    drv.sector3_time = last_completed.get("duration_sector_3")
                     self._check_update_fastest_lap(drv_num, drv.last_lap_time, last_completed["lap_number"])
                 else:
-                    drv.current_lap = laps[0]["lap_number"]
+                    first_lap = laps[0]
+                    drv.current_lap = first_lap["lap_number"]
+                    drv.sector1_time = first_lap.get("duration_sector_1")
+                    drv.sector2_time = first_lap.get("duration_sector_2")
+                    drv.sector3_time = first_lap.get("duration_sector_3")
                 self._apply_stint_for_driver(drv_num)
+
+        # Update dynamic intervals and gaps
+        if frame.timestamp is not None and getattr(self, "intervals_by_driver", None):
+            frame_ts = frame.timestamp.timestamp()
+            for drv_num, drv in self.drivers.items():
+                int_list = self.intervals_by_driver.get(drv_num, [])
+                if int_list:
+                    applicable = [i for i in int_list if i["timestamp"] <= frame_ts]
+                    if applicable:
+                        latest = applicable[-1]
+                        if latest["gap_to_leader"] is not None:
+                            drv.gap_to_leader = latest["gap_to_leader"]
+                            drv.last_known_gap_to_leader = latest["gap_to_leader"]
+                        if latest["interval"] is not None:
+                            drv.interval_ahead = latest["interval"]
+                            drv.last_known_interval_ahead = latest["interval"]
+
+        # Ensure session current_lap tracks maximum active driver lap
+        active_laps = [d.current_lap for d in self.drivers.values() if d.driver_number < 100]
+        if active_laps:
+            self.current_lap = max(active_laps)
 
         # Update official race positions if available
         if frame.timestamp is not None and self.positions_by_driver:
@@ -1266,6 +1390,10 @@ class LiveSessionState:
                     "pit_stops": drv.pit_stops if drv else getattr(entry, "pit_stops", 0),
                     "last_lap_time": drv.last_lap_time if drv.last_lap_time is not None else entry.last_lap_time,
                     "last_lap_time_formatted": format_lap_time(drv.last_lap_time if drv.last_lap_time is not None else entry.last_lap_time),
+                    "tyre_age": drv.tyre_age_laps,
+                    "sector1_time": drv.sector1_time if drv else None,
+                    "sector2_time": drv.sector2_time if drv else None,
+                    "sector3_time": drv.sector3_time if drv else None,
                 })
         else:
             for i, drv_num in enumerate(sorted(self.drivers.keys())):
@@ -1311,10 +1439,17 @@ class LiveSessionState:
                     "pit_stops": drv.pit_stops,
                     "last_lap_time": drv.last_lap_time,
                     "last_lap_time_formatted": format_lap_time(drv.last_lap_time),
+                    "tyre_age": drv.tyre_age_laps,
+                    "sector1_time": drv.sector1_time,
+                    "sector2_time": drv.sector2_time,
+                    "sector3_time": drv.sector3_time,
                 })
         return {
             "session_key": self.session_key,
             "session_time": self.current_session_time,
+            "current_lap": self.current_lap,
+            "total_laps": getattr(self, "total_laps", 62) or 62,
+            "circuit_name": self.circuit_name,
             "timestamp": datetime.now(timezone.utc),
             "track_temperature": self.weather.track_temperature if self.weather else None,
             "air_temperature": self.weather.air_temperature if self.weather else None,
