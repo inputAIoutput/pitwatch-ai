@@ -148,13 +148,22 @@ async def main():
                 state.weather_evaluator.record_weather(wtick, 0.0)
         except Exception:
             pass
-        laps_to_fetch = target_drivers if target_drivers is not None else list(state.drivers.keys())[:10]
-        for drv_id in laps_to_fetch:
-            try:
-                laps_raw = await client.get_laps(session_key=session_key, driver_number=drv_id)
-                state.load_laps(laps_raw)
-            except Exception:
-                pass
+        try:
+            if target_drivers is None:
+                all_laps = await client.get_laps(session_key=session_key)
+                if all_laps:
+                    state.load_laps(all_laps)
+            else:
+                for drv_id in target_drivers:
+                    laps_raw = await client.get_laps(session_key=session_key, driver_number=drv_id)
+                    state.load_laps(laps_raw)
+        except Exception:
+            for drv_id in (target_drivers or list(state.drivers.keys())):
+                try:
+                    laps_raw = await client.get_laps(session_key=session_key, driver_number=drv_id)
+                    state.load_laps(laps_raw)
+                except Exception:
+                    pass
     except Exception as e:
         print(f"[PitWatch AI] Info: OpenF1 pre-population skipped ({e}). Using 2026 grid metadata.")
         GRID_2026 = [

@@ -901,7 +901,7 @@ class LiveSessionState:
         if not stints:
             return
 
-        curr_lap = drv.current_lap
+        curr_lap = max(drv.current_lap, self.current_lap)
         active_stint = None
         for s in stints:
             lap_start = s.get("lap_start") or 1
@@ -1055,22 +1055,29 @@ class LiveSessionState:
 
         if self.has_live_timing or self.positions_by_driver or has_explicit_positions:
             if has_gaps:
-                sorted_drivers = sorted(
-                    active_drivers,
-                    key=lambda d: (
-                        1 if d.is_retired else 0,
-                        -d.current_lap,
-                        d.gap_to_leader if (d.gap_to_leader > 0.0 or d.current_position == 1) else (
-                            d.last_known_gap_to_leader if (d.last_known_gap_to_leader and d.last_known_gap_to_leader > 0.0) else (
-                                float(d.current_position) if d.current_position > 0 else (
-                                    float(d.grid_position) if d.grid_position > 0 else 999.0
-                                )
-                            )
-                        ),
+                def sort_key_with_gaps(d: DriverState):
+                    if d.is_retired:
+                        return (2, 0, d.driver_number)
+                    # Check if driver is genuinely lapped (more than 1 lap behind, or gap >= 90s with lap deficit)
+                    lap_deficit = max(0, self.current_lap - d.current_lap)
+                    is_lapped = lap_deficit > 1 or (lap_deficit == 1 and d.gap_to_leader >= 90.0)
+                    gap = (
+                        0.0 if d.current_position == 1
+                        else d.gap_to_leader if d.gap_to_leader > 0.0
+                        else d.last_known_gap_to_leader if (d.last_known_gap_to_leader and d.last_known_gap_to_leader > 0.0)
+                        else float(d.current_position) if d.current_position > 0
+                        else float(d.grid_position) if d.grid_position > 0
+                        else 999.0
+                    )
+                    return (
+                        0 if not is_lapped else 1,
+                        lap_deficit if is_lapped else 0,
+                        gap,
                         d.current_position if d.current_position > 0 else (d.grid_position if d.grid_position > 0 else 999),
                         d.driver_number,
-                    ),
-                )
+                    )
+
+                sorted_drivers = sorted(active_drivers, key=sort_key_with_gaps)
             else:
                 sorted_drivers = sorted(
                     active_drivers,
@@ -1105,18 +1112,14 @@ class LiveSessionState:
                         drv.last_known_gap_to_leader = drv.gap_to_leader
 
                     if prev_drv:
-                        if drv.interval_ahead <= 0.0:
+                        if drv.gap_to_leader >= prev_drv.gap_to_leader:
+                            drv.interval_ahead = max(0.001, round(drv.gap_to_leader - prev_drv.gap_to_leader, 3))
+                            drv.last_known_interval_ahead = drv.interval_ahead
+                        elif drv.interval_ahead <= 0.0:
                             if drv.last_known_interval_ahead and drv.last_known_interval_ahead > 0.0:
                                 drv.interval_ahead = drv.last_known_interval_ahead
-                            elif drv.gap_to_leader > prev_drv.gap_to_leader and drv.current_lap == prev_drv.current_lap:
-                                drv.interval_ahead = max(0.001, round(drv.gap_to_leader - prev_drv.gap_to_leader, 3))
-                                drv.last_known_interval_ahead = drv.interval_ahead
                             else:
                                 drv.interval_ahead = 0.2
-                        elif drv.gap_to_leader > 0.0 and prev_drv.gap_to_leader >= 0.0:
-                            if drv.current_lap == prev_drv.current_lap and drv.gap_to_leader >= prev_drv.gap_to_leader:
-                                drv.interval_ahead = max(0.001, round(drv.gap_to_leader - prev_drv.gap_to_leader, 3))
-                                drv.last_known_interval_ahead = drv.interval_ahead
 
                 # Compute DRS / Overtake boost deployment:
                 # Driver gets boost if:
