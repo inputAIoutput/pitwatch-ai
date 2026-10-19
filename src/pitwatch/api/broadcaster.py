@@ -22,17 +22,24 @@ class PositionBroadcaster:
 
     def build_positions_payload(self) -> dict:
         raw_positions = self.session_state.get_all_normalized_positions()
-        payloads = [
-            VehiclePositionPayload(
-                driver_number=p["driver_number"],
-                driver_code=p["driver_code"],
-                x=round(p["x"], 4),
-                y=round(p["y"], 4),
-                progress=round(p["progress"], 4),
-                speed=p.get("speed", 0),
+        payloads = []
+        for p in raw_positions:
+            d_num = p["driver_number"]
+            drv = self.session_state.drivers.get(d_num)
+            tel = drv.latest_telemetry if drv else None
+            payloads.append(
+                VehiclePositionPayload(
+                    driver_number=d_num,
+                    driver_code=p["driver_code"],
+                    x=round(p["x"], 4),
+                    y=round(p["y"], 4),
+                    progress=round(p["progress"], 4),
+                    speed=tel.speed if tel else p.get("speed", 0),
+                    throttle=tel.throttle if tel else 0,
+                    brake=tel.brake if tel else 0,
+                    gear=tel.gear if tel else 0,
+                )
             )
-            for p in raw_positions
-        ]
         msg = PositionsStreamMessage(
             type="positions",
             session_time=round(self.session_state.current_session_time, 3),

@@ -111,6 +111,9 @@ class VehiclePositionPayload(BaseModel):
     y: float
     progress: float
     speed: int = 0
+    throttle: int = 0
+    brake: int = 0
+    gear: int = 0
 
 
 class PositionsStreamMessage(BaseModel):
