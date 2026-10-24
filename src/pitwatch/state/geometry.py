@@ -22,6 +22,10 @@ CIRCUIT_PRESETS: Dict[str, CircuitBounds] = {
     "sepang": CircuitBounds(min_x=-5500.0, max_x=6800.0, min_y=-6000.0, max_y=4200.0),
     "singapore": CircuitBounds(min_x=-13500.0, max_x=1500.0, min_y=-5200.0, max_y=4400.0),
     "marina bay": CircuitBounds(min_x=-13500.0, max_x=1500.0, min_y=-5200.0, max_y=4400.0),
+    "austin": CircuitBounds(min_x=-3300.0, max_x=16500.0, min_y=-4500.0, max_y=7000.0),
+    "cota": CircuitBounds(min_x=-3300.0, max_x=16500.0, min_y=-4500.0, max_y=7000.0),
+    "circuit of the americas": CircuitBounds(min_x=-3300.0, max_x=16500.0, min_y=-4500.0, max_y=7000.0),
+    "united states": CircuitBounds(min_x=-3300.0, max_x=16500.0, min_y=-4500.0, max_y=7000.0),
 }
 
 
@@ -299,11 +303,70 @@ CIRCUIT_WAYPOINTS: Dict[str, List[Tuple[float, float]]] = {
         (848.0, -2371.0),     # T19 exit onto main straight
         (1168.0, -1311.0),    # Pit straight
     ],
+    # Circuit of the Americas (COTA / United States Grand Prix): 5.513 km, 20 turns
+    # Main Straight -> Big Red (T1) -> The Esses (T2-T6) -> T7-T9 -> West Hairpin (T11) -> 1.1km Back Straight (DRS 2) -> T12 -> Stadium (T13-T15) -> Carousel (T16-T18) -> T19-T20 -> Pit Straight (DRS 1)
+    "austin": [
+        (-1113.0, -560.0),    # Start / Finish line
+        (-216.0, -1246.0),    # Main straight uphill climb (DRS 1)
+        (626.0, -1892.0),     # Approaching crest
+        (1693.0, -2708.0),    # Heavy braking for T1
+        (2373.0, -3235.0),    # T1 Big Red hairpin entry
+        (3210.0, -3904.0),    # T1 Big Red hairpin apex
+        (3786.0, -3584.0),    # T1 downhill exit into esses
+        (3369.0, -2460.0),    # Turn 2 right sweeper
+        (3540.0, -1441.0),    # The Esses entry (Turn 3)
+        (4281.0, -809.0),     # Turn 4 left
+        (5319.0, -136.0),     # Turn 5 right
+        (5906.0, 751.0),      # Turn 6 left (Sector 1 exit)
+        (6632.0, 1320.0),     # Turn 7 fast right
+        (7145.0, 2433.0),     # Turn 8 sweeping right
+        (7986.0, 2750.0),     # Turn 9 blind crest
+        (9053.0, 2344.0),     # Turn 10 downhill left
+        (9988.0, 2937.0),     # Approach to hairpin
+        (10790.0, 3205.0),    # Hard braking for Turn 11
+        (11771.0, 2840.0),    # Turn 11 entry
+        (12796.0, 3110.0),    # Turn 11 West Hairpin apex
+        (13742.0, 3816.0),    # Turn 11 exit onto Back Straight
+        (14466.0, 4712.0),    # Back Straight DRS 2 activation
+        (15049.0, 5428.0),    # Back Straight top speed
+        (15563.0, 6310.0),    # Back Straight speed trap
+        (14527.0, 6235.0),    # Back Straight braking marker
+        (13479.0, 5863.0),    # Approaching Turn 12
+        (12349.0, 5519.0),    # Turn 12 braking zone (Sector 2 exit)
+        (11288.0, 5240.0),    # Turn 12 90-degree left entry
+        (10404.0, 5031.0),    # Turn 12 apex
+        (9125.0, 4766.0),     # Turn 13 right into stadium
+        (8122.0, 4587.0),     # Turn 14 plaza
+        (7195.0, 4455.0),     # Turn 15 tight left
+        (5844.0, 4318.0),     # Stadium exit
+        (4878.0, 4221.0),     # Chute to multi-apex carousel
+        (4008.0, 3967.0),     # Turn 16 Carousel entry
+        (4597.0, 3036.0),     # Turn 16-17 Carousel mid-apex
+        (4998.0, 2154.0),     # Turn 17-18 Carousel sustaining right
+        (4117.0, 2186.0),     # Turn 18 exit
+        (3495.0, 3057.0),     # Short straight to Turn 19
+        (2897.0, 2709.0),     # Turn 19 entry
+        (3534.0, 1848.0),     # Turn 19 apex fast left
+        (3528.0, 436.0),      # Run to Turn 20 final corner
+        (2937.0, 13.0),       # Turn 20 braking
+        (1853.0, 41.0),       # Turn 20 final apex onto pit straight
+        (1030.0, 763.0),      # Pit straight acceleration
+        (418.0, 1664.0),      # Pit straight mid
+        (-507.0, 1845.0),     # Pit straight DRS 1 line
+        (-1559.0, 1369.0),    # Pit straight
+        (-2465.0, 903.0),     # Main straight timing line approach
+        (-2046.0, 85.0),      # Pit lane entry divider
+        (-1175.0, -513.0),    # Start / Finish line return
+    ],
 }
 # Alias mapping for circuit name lookups
 CIRCUIT_WAYPOINTS["kuala lumpur"] = CIRCUIT_WAYPOINTS["sepang"]
 CIRCUIT_WAYPOINTS["marina bay"] = CIRCUIT_WAYPOINTS["singapore"]
 CIRCUIT_WAYPOINTS["marina bay street circuit"] = CIRCUIT_WAYPOINTS["singapore"]
+CIRCUIT_WAYPOINTS["cota"] = CIRCUIT_WAYPOINTS["austin"]
+CIRCUIT_WAYPOINTS["circuit of the americas"] = CIRCUIT_WAYPOINTS["austin"]
+CIRCUIT_WAYPOINTS["united states"] = CIRCUIT_WAYPOINTS["austin"]
+
 
 
 class CoordinateNormalizer:
