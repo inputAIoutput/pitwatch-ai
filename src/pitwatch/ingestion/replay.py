@@ -37,27 +37,51 @@ class HistoricalReplaySource(SessionSource):
         self.lap_start_times: Dict[int, float] = {}
 
     def seek_to(self, target_session_time: float) -> None:
-        """Fast-forwards or rewinds internal frame index and controller to target session_time."""
+        """Fast-forwards or rewinds internal frame index and controller to target session_time in O(log N) time."""
         self.controller.seek(target_session_time)
-        idx = 0
-        for i, frame in enumerate(self.frames):
-            if frame.session_time >= target_session_time:
-                idx = i
-                break
-        else:
-            idx = len(self.frames) - 1 if self.frames else 0
+        if not self.frames:
+            return
+
+        import bisect
+        if not hasattr(self, "_frame_times") or len(self._frame_times) != len(self.frames):
+            self._frame_times = [f.session_time for f in self.frames]
+
+        idx = bisect.bisect_left(self._frame_times, target_session_time)
+        if idx >= len(self.frames):
+            idx = len(self.frames) - 1
 
         # Synchronize bound state with seek target
         if self.state is not None and self.frames:
             if idx < self._current_index:
                 self.state.reset_live_state()
-                for f in self.frames[: idx + 1]:
-                    self.state.ingest_frame(f)
-            elif idx > self._current_index:
-                for f in self.frames[self._current_index : idx + 1]:
-                    self.state.ingest_frame(f)
-            else:
-                self.state.ingest_frame(self.frames[idx])
+
+            # Consolidate latest position & telemetry per driver up to target frame idx
+            latest_positions: Dict[int, Any] = {}
+            latest_telemetry: Dict[int, Any] = {}
+
+            # Look backwards from target frame (up to 100 frames / 20 seconds) to find active car locations
+            lookback_limit = max(0, idx - 100)
+            for i in range(idx, lookback_limit - 1, -1):
+                f = self.frames[i]
+                for p in f.positions:
+                    if p.driver_number not in latest_positions:
+                        latest_positions[p.driver_number] = p
+                for t in f.telemetry:
+                    if t.driver_number not in latest_telemetry:
+                        latest_telemetry[t.driver_number] = t
+                if self.state.drivers and len(latest_positions) >= len(self.state.drivers) and len(latest_telemetry) >= len(self.state.drivers):
+                    break
+
+            target_f = self.frames[idx]
+            consolidated_frame = ReplayFrame(
+                session_time=target_f.session_time,
+                timestamp=target_f.timestamp,
+                positions=list(latest_positions.values()) or target_f.positions,
+                telemetry=list(latest_telemetry.values()) or target_f.telemetry,
+                weather=target_f.weather,
+                radio_events=target_f.radio_events,
+            )
+            self.state.ingest_frame(consolidated_frame)
 
         self._current_index = idx
         if self.frames and idx < len(self.frames):

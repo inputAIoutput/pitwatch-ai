@@ -21,6 +21,9 @@ class DriverMeta(BaseModel):
     gap_to_leader_formatted: str = "LEADER"
     interval_ahead: float = 0.0
     interval_ahead_formatted: str = "-"
+    is_retired: bool = False
+    status: str = "ON TRACK"
+    retirement_lap: Optional[int] = None
 
 
 class SessionCurrentResponse(BaseModel):
@@ -65,6 +68,10 @@ class VehicleTelemetrySnapshot(BaseModel):
     sector1_time: Optional[float] = None
     sector2_time: Optional[float] = None
     sector3_time: Optional[float] = None
+    is_retired: bool = False
+    status: str = "ON TRACK"
+    retirement_lap: Optional[int] = None
+
 
 
 class LiveTelemetryResponse(BaseModel):

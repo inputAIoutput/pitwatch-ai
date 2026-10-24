@@ -39,6 +39,10 @@ class LeaderboardEntry(BaseModel):
     pit_stops: int = 0
     last_lap_time: Optional[float] = None
     last_lap_time_formatted: Optional[str] = None
+    is_retired: bool = False
+    status: str = "active"
+    retirement_lap: Optional[int] = None
+
 
 
 F1_2026_GRID = {
@@ -103,6 +107,8 @@ class DriverState:
         self.in_pit: bool = False
         self.pit_stops: int = 0
         self.status: str = "active"
+        self.retirement_lap: Optional[int] = None
+        self.retirement_time: Optional[float] = None
 
         self.latest_position: Optional[CarPositionTick] = None
         self.latest_telemetry: Optional[TelemetryTick] = None
@@ -144,14 +150,16 @@ class DriverState:
         self.latest_position = tick
 
     def to_leaderboard_entry(self) -> LeaderboardEntry:
+        gap_fmt = "OUT" if self.is_retired else format_gap(self.gap_to_leader, self.current_position)
+        int_fmt = "OUT" if self.is_retired else format_interval(self.interval_ahead, self.current_position)
         return LeaderboardEntry(
             position=self.current_position,
             driver_number=self.driver_number,
             driver_code=self.driver_code,
             gap_to_leader=self.gap_to_leader,
-            gap_to_leader_formatted=format_gap(self.gap_to_leader, self.current_position),
+            gap_to_leader_formatted=gap_fmt,
             interval_ahead=self.interval_ahead,
-            interval_ahead_formatted=format_interval(self.interval_ahead, self.current_position),
+            interval_ahead_formatted=int_fmt,
             current_lap=self.current_lap,
             current_compound=self.current_compound.value,
             tyre_age_laps=self.tyre_age_laps,
@@ -159,4 +167,7 @@ class DriverState:
             pit_stops=self.pit_stops,
             last_lap_time=self.last_lap_time,
             last_lap_time_formatted=format_lap_time(self.last_lap_time),
+            is_retired=self.is_retired,
+            status="RETIRED" if self.is_retired else self.status,
+            retirement_lap=self.retirement_lap,
         )

@@ -44,3 +44,30 @@ def test_replay_seek_forward_and_backward_rewind():
     assert source._current_index == 0
     assert state.current_session_time == 0.0
     assert drv1.latest_position.x == 100.0
+
+
+def test_replay_large_scale_seek_performance():
+    import time
+    base_dt = datetime.now(timezone.utc)
+    # 5,000 frames at 5Hz (1,000s of race)
+    frames = []
+    for i in range(5000):
+        t = i * 0.2
+        dt = datetime.fromtimestamp(base_dt.timestamp() + t, tz=timezone.utc)
+        pos = [CarPositionTick(driver_number=44, x=float(i), y=float(i * 2), z=0.0, progress=(i % 100) / 100.0)]
+        tel = [TelemetryTick(driver_number=44, speed=200, rpm=11000, throttle=100, brake=0, gear=6, drs=1)]
+        frames.append(ReplayFrame(session_time=t, timestamp=dt, positions=pos, telemetry=tel))
+
+    source = HistoricalReplaySource(frames=frames, time_step=0.2)
+    state = LiveSessionState(session_key=11388, circuit_name="Marina Bay Street Circuit")
+    source.bind_state(state)
+
+    t0 = time.time()
+    source.seek_to(800.0)
+    dur = time.time() - t0
+    # Must complete in well under 0.1s instead of freezing for minutes
+    assert dur < 0.1
+    assert state.current_session_time == 800.0
+    assert source._current_index == 4000
+    assert state.drivers[44].latest_position.x == 4000.0
+

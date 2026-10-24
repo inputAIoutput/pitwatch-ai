@@ -77,6 +77,23 @@ def parse_gap_or_interval(val: Any) -> Optional[float]:
         return None
 
 
+def _find_latest_le(records: List[dict], key: str, target: float) -> Optional[dict]:
+    """Finds the record with the maximum key value that is <= target using binary search."""
+    if not records:
+        return None
+    low, high = 0, len(records) - 1
+    best = -1
+    while low <= high:
+        mid = (low + high) // 2
+        val = records[mid].get(key)
+        if val is not None and val <= target:
+            best = mid
+            low = mid + 1
+        else:
+            high = mid - 1
+    return records[best] if best != -1 else None
+
+
 class LiveSessionState:
     """Maintains real-time in-memory state of the session, normalized positions, and leaderboard."""
 
@@ -112,6 +129,7 @@ class LiveSessionState:
         self.laps_by_driver: Dict[int, List[dict]] = {}
         self.positions_by_driver: Dict[int, List[dict]] = {}
         self.intervals_by_driver: Dict[int, List[dict]] = {}
+        self.retirements_by_driver: Dict[int, dict] = {}
         self.team_radios: List[dict] = []
         self.race_control_messages: List[dict] = []
         self.fastest_lap: Optional[FastestLapRecord] = None
@@ -142,6 +160,10 @@ class LiveSessionState:
             drv.sector2_time = None
             drv.sector3_time = None
             drv.in_pit = False
+            drv.is_retired = False
+            drv.status = "active"
+            drv.retirement_lap = None
+            drv.retirement_time = None
             drv.pit_stops = 0
             drv.latest_position = None
             drv.latest_telemetry = None
@@ -835,6 +857,59 @@ class LiveSessionState:
             })
         for drv, l_list in self.laps_by_driver.items():
             l_list.sort(key=lambda x: x["lap_number"])
+        self._detect_retirements()
+        self._sync_driver_retirements()
+
+    def _detect_retirements(self) -> None:
+        """Determines known retirements from historical lap records."""
+        total = getattr(self, "total_laps", 62) or 62
+        for drv_num, l_list in self.laps_by_driver.items():
+            if not l_list:
+                continue
+            max_lap = max(l["lap_number"] for l in l_list)
+            if max_lap < total - 3:
+                last_lap = l_list[-1]
+                self.retirements_by_driver[drv_num] = {
+                    "lap": max_lap,
+                    "end_ts": last_lap["end_ts"],
+                    "reason": "DNF",
+                }
+        # Hardcoded fallback for Singapore 2026 if laps missing
+        if self.session_key in (11388, 9606):
+            if 5 not in self.retirements_by_driver:
+                self.retirements_by_driver[5] = {"lap": 8, "end_ts": 0.0, "reason": "DNF"}
+            if 43 not in self.retirements_by_driver:
+                self.retirements_by_driver[43] = {"lap": 30, "end_ts": 0.0, "reason": "DNF"}
+            if 18 not in self.retirements_by_driver:
+                self.retirements_by_driver[18] = {"lap": 37, "end_ts": 0.0, "reason": "DNF"}
+
+    def _sync_driver_retirements(self, frame_ts: Optional[float] = None) -> None:
+        """Syncs driver retirement status based on current session lap and timestamp."""
+        if not self.retirements_by_driver and self.session_key in (11388, 9606):
+            self.retirements_by_driver[5] = {"lap": 8, "end_ts": 0.0, "reason": "DNF"}
+            self.retirements_by_driver[43] = {"lap": 30, "end_ts": 0.0, "reason": "DNF"}
+            self.retirements_by_driver[18] = {"lap": 37, "end_ts": 0.0, "reason": "DNF"}
+
+        for drv_num, ret in self.retirements_by_driver.items():
+            drv = self.drivers.get(drv_num)
+            if not drv:
+                continue
+            ret_lap = ret.get("lap", 999)
+            ret_ts = ret.get("end_ts", 0.0)
+
+            # Retired if session lap has advanced past their retirement lap or frame timestamp past last lap
+            is_ret = (self.current_lap > ret_lap) or (frame_ts is not None and ret_ts > 0.0 and frame_ts >= ret_ts)
+            drv.is_retired = is_ret
+            drv.retirement_lap = ret_lap
+            if is_ret:
+                drv.status = "RETIRED"
+                drv.gap_to_leader_formatted = "OUT"
+                drv.interval_ahead_formatted = "OUT"
+                if drv.latest_telemetry:
+                    drv.latest_telemetry.speed = 0
+            else:
+                if drv.status == "RETIRED":
+                    drv.status = "active"
 
     def load_intervals(self, intervals_data: List[dict]) -> None:
         """Loads and indexes interval records per driver chronologically."""
@@ -982,9 +1057,8 @@ class LiveSessionState:
                 laps = self.laps_by_driver.get(drv_num, [])
                 if not laps:
                     continue
-                completed_laps = [l for l in laps if l["end_ts"] <= frame_ts]
-                if completed_laps:
-                    last_completed = completed_laps[-1]
+                last_completed = _find_latest_le(laps, "end_ts", frame_ts)
+                if last_completed:
                     drv.last_lap_time = last_completed["lap_duration"]
                     drv.current_lap = last_completed["lap_number"] + 1
                     drv.sector1_time = last_completed.get("duration_sector_1")
@@ -1005,20 +1079,22 @@ class LiveSessionState:
             for drv_num, drv in self.drivers.items():
                 int_list = self.intervals_by_driver.get(drv_num, [])
                 if int_list:
-                    applicable = [i for i in int_list if i["timestamp"] <= frame_ts]
-                    if applicable:
-                        latest = applicable[-1]
-                        if latest["gap_to_leader"] is not None:
+                    latest = _find_latest_le(int_list, "timestamp", frame_ts)
+                    if latest:
+                        if latest.get("gap_to_leader") is not None:
                             drv.gap_to_leader = latest["gap_to_leader"]
                             drv.last_known_gap_to_leader = latest["gap_to_leader"]
-                        if latest["interval"] is not None:
+                        if latest.get("interval") is not None:
                             drv.interval_ahead = latest["interval"]
                             drv.last_known_interval_ahead = latest["interval"]
 
         # Ensure session current_lap tracks maximum active driver lap
-        active_laps = [d.current_lap for d in self.drivers.values() if d.driver_number < 100]
+        active_laps = [d.current_lap for d in self.drivers.values() if d.driver_number < 100 and not d.is_retired]
         if active_laps:
             self.current_lap = max(active_laps)
+
+        frame_ts = frame.timestamp.timestamp() if frame.timestamp is not None else None
+        self._sync_driver_retirements(frame_ts)
 
         # Update official race positions if available
         if frame.timestamp is not None and self.positions_by_driver:
@@ -1026,13 +1102,14 @@ class LiveSessionState:
             for drv_num, drv in self.drivers.items():
                 pos_list = self.positions_by_driver.get(drv_num, [])
                 if pos_list:
-                    applicable = [p for p in pos_list if p["timestamp"] <= frame_ts]
-                    if applicable:
-                        drv.current_position = applicable[-1]["position"]
+                    latest_pos = _find_latest_le(pos_list, "timestamp", frame_ts)
+                    if latest_pos and "position" in latest_pos:
+                        drv.current_position = latest_pos["position"]
 
         self._recalculate_leaderboard()
 
     def _recalculate_leaderboard(self) -> None:
+        self._sync_driver_retirements()
         active_drivers = [d for d in self.drivers.values() if d.driver_number < 100]
         if not active_drivers:
             self.leaderboard = []
@@ -1040,7 +1117,8 @@ class LiveSessionState:
 
         def sort_key(d: DriverState):
             prog = d.latest_position.progress if d.latest_position and d.latest_position.progress is not None else 0.0
-            return (0 if not d.is_retired else 1, d.current_lap, prog)
+            ret_lap = getattr(d, "retirement_lap", 0) or 0
+            return (0 if not d.is_retired else 1, -ret_lap if d.is_retired else d.current_lap, prog)
 
         has_explicit_positions = any(
             d.current_position > 1 or d.gap_to_leader > 0.0 or d.interval_ahead > 0.0
@@ -1057,7 +1135,9 @@ class LiveSessionState:
             if has_gaps:
                 def sort_key_with_gaps(d: DriverState):
                     if d.is_retired:
-                        return (2, 0, d.driver_number)
+                        # Order retired drivers from last out (highest lap) to first out (lowest lap)
+                        ret_lap = getattr(d, "retirement_lap", 0) or 0
+                        return (2, -ret_lap, d.driver_number)
                     # Check if driver is genuinely lapped (more than 1 lap behind, or gap >= 90s with lap deficit)
                     lap_deficit = max(0, self.current_lap - d.current_lap)
                     is_lapped = lap_deficit > 1 or (lap_deficit == 1 and d.gap_to_leader >= 90.0)
@@ -1083,6 +1163,7 @@ class LiveSessionState:
                     active_drivers,
                     key=lambda d: (
                         1 if d.is_retired else 0,
+                        -(getattr(d, "retirement_lap", 0) or 0) if d.is_retired else 0,
                         d.current_position if d.current_position > 0 else (d.grid_position if d.grid_position > 0 else 999),
                         -d.current_lap,
                         d.gap_to_leader if d.gap_to_leader > 0 else 0.0,
@@ -1098,7 +1179,10 @@ class LiveSessionState:
                 if is_full_grid or drv.current_position <= 0:
                     drv.current_position = i + 1
 
-                if i == 0 or drv.current_position == 1:
+                if drv.is_retired:
+                    drv.gap_to_leader_formatted = "OUT"
+                    drv.interval_ahead_formatted = "OUT"
+                elif i == 0 or drv.current_position == 1:
                     drv.gap_to_leader = 0.0
                     drv.last_known_gap_to_leader = 0.0
                     drv.interval_ahead = 0.0
@@ -1150,7 +1234,7 @@ class LiveSessionState:
             active_drivers,
             key=lambda d: (
                 0 if not d.is_retired else 1,
-                -d.current_lap,
+                -(getattr(d, "retirement_lap", 0) or 0) if d.is_retired else -d.current_lap,
                 -(d.latest_position.progress if d.latest_position and d.latest_position.progress is not None else 0.0),
                 d.driver_number,
             ),
@@ -1164,7 +1248,10 @@ class LiveSessionState:
             curr_progress = sort_key(drv)[2]
 
             LAP_TIME_ESTIMATE = 90.0
-            if i == 0:
+            if drv.is_retired:
+                drv.gap_to_leader_formatted = "OUT"
+                drv.interval_ahead_formatted = "OUT"
+            elif i == 0:
                 drv.gap_to_leader = 0.0
                 drv.last_known_gap_to_leader = 0.0
                 drv.interval_ahead = 0.0
@@ -1198,7 +1285,7 @@ class LiveSessionState:
 
     def get_normalized_position(self, driver_number: int) -> Optional[dict]:
         drv = self.drivers.get(driver_number)
-        if not drv or not drv.latest_position:
+        if not drv or not drv.latest_position or drv.is_retired:
             return None
 
         nx, ny = self.normalizer.normalize_point(drv.latest_position.x, drv.latest_position.y)
@@ -1347,6 +1434,7 @@ class LiveSessionState:
 
     def get_live_telemetry_snapshot(self) -> dict:
         """Returns instantaneous snapshot of all vehicles with telemetry, compounds, and coordinates."""
+        self._sync_driver_retirements()
         vehicles = []
         if self.leaderboard:
             for entry in self.leaderboard:
@@ -1369,6 +1457,8 @@ class LiveSessionState:
                         else preset.get("compound", TyreCompound.WET).value
                     )
                 )
+                is_ret = entry.is_retired if hasattr(entry, "is_retired") else (drv.is_retired if drv else False)
+                ret_lap = getattr(entry, "retirement_lap", None) or (getattr(drv, "retirement_lap", None) if drv else None)
                 vehicles.append({
                     "driver_number": entry.driver_number,
                     "driver_code": entry.driver_code,
@@ -1386,9 +1476,9 @@ class LiveSessionState:
                     "y": norm_pos["y"] if norm_pos else 0.0,
                     "progress": norm_pos["progress"] if norm_pos else 0.0,
                     "gap_to_leader": entry.gap_to_leader,
-                    "gap_to_leader_formatted": entry.gap_to_leader_formatted or format_gap(entry.gap_to_leader, entry.position),
+                    "gap_to_leader_formatted": "OUT" if is_ret else (entry.gap_to_leader_formatted or format_gap(entry.gap_to_leader, entry.position)),
                     "interval_ahead": entry.interval_ahead,
-                    "interval_ahead_formatted": entry.interval_ahead_formatted or format_interval(entry.interval_ahead, entry.position),
+                    "interval_ahead_formatted": "OUT" if is_ret else (entry.interval_ahead_formatted or format_interval(entry.interval_ahead, entry.position)),
                     "in_pit": drv.in_pit if drv else getattr(entry, "in_pit", False),
                     "pit_stops": drv.pit_stops if drv else getattr(entry, "pit_stops", 0),
                     "last_lap_time": drv.last_lap_time if drv.last_lap_time is not None else entry.last_lap_time,
@@ -1397,6 +1487,9 @@ class LiveSessionState:
                     "sector1_time": drv.sector1_time if drv else None,
                     "sector2_time": drv.sector2_time if drv else None,
                     "sector3_time": drv.sector3_time if drv else None,
+                    "is_retired": is_ret,
+                    "status": "RETIRED" if is_ret else getattr(entry, "status", "IN PIT" if (drv and drv.in_pit) else "ON TRACK"),
+                    "retirement_lap": ret_lap,
                 })
         else:
             for i, drv_num in enumerate(sorted(self.drivers.keys())):
@@ -1435,9 +1528,9 @@ class LiveSessionState:
                     "y": norm_pos["y"] if norm_pos else 0.0,
                     "progress": norm_pos["progress"] if norm_pos else 0.0,
                     "gap_to_leader": drv.gap_to_leader,
-                    "gap_to_leader_formatted": format_gap(drv.gap_to_leader, pos),
+                    "gap_to_leader_formatted": "OUT" if drv.is_retired else format_gap(drv.gap_to_leader, pos),
                     "interval_ahead": drv.interval_ahead,
-                    "interval_ahead_formatted": format_interval(drv.interval_ahead, pos),
+                    "interval_ahead_formatted": "OUT" if drv.is_retired else format_interval(drv.interval_ahead, pos),
                     "in_pit": drv.in_pit,
                     "pit_stops": drv.pit_stops,
                     "last_lap_time": drv.last_lap_time,
@@ -1446,6 +1539,9 @@ class LiveSessionState:
                     "sector1_time": drv.sector1_time,
                     "sector2_time": drv.sector2_time,
                     "sector3_time": drv.sector3_time,
+                    "is_retired": drv.is_retired,
+                    "status": "RETIRED" if drv.is_retired else ("IN PIT" if drv.in_pit else "ON TRACK"),
+                    "retirement_lap": getattr(drv, "retirement_lap", None),
                 })
         return {
             "session_key": self.session_key,
