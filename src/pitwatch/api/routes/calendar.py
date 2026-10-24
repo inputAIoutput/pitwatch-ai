@@ -89,12 +89,28 @@ async def get_active_and_upcoming(request: Request):
         # Graceful fallback to cached / deterministic schedule
         pass
 
-    latest_completed = CompletedSessionInfo(
-        id="singapore-2026",
-        name="Singapore Grand Prix",
-        circuit="Marina Bay Street Circuit",
-        session_key=11388,
-    )
+    if state and state.session_key == 11388:
+        latest_completed = CompletedSessionInfo(
+            id="singapore-2026",
+            name="Singapore Grand Prix",
+            circuit="Marina Bay Street Circuit",
+            session_key=11388,
+        )
+    elif state and state.session_key in (11389, 11390):
+        p_num = 1 if state.session_key == 11389 else 2
+        latest_completed = CompletedSessionInfo(
+            id=f"austin-2026-p{p_num}",
+            name=f"United States Grand Prix (Practice {p_num})",
+            circuit="Circuit of the Americas",
+            session_key=state.session_key,
+        )
+    else:
+        latest_completed = CompletedSessionInfo(
+            id="austin-2026-p1",
+            name="United States Grand Prix (Practice 1)",
+            circuit="Circuit of the Americas",
+            session_key=11389,
+        )
 
     return ActiveUpcomingCalendarResponse(
         has_active_session=is_live,

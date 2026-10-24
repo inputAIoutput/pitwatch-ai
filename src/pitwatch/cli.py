@@ -75,6 +75,8 @@ async def main():
             circuit_name = "Autodromo Nazionale Monza"
         elif session_key in (9606, 11388):
             circuit_name = "Marina Bay Street Circuit"
+        elif session_key in (11389, 11390, 11396):
+            circuit_name = "Circuit of the Americas"
         else:
             circuit_name = f"Session {session_key}"
     elif args.race is not None:
@@ -97,6 +99,12 @@ async def main():
         elif "singapore" in clean_race or "marina" in clean_race:
             session_key = 11388 if args.year == 2026 else 9606
             circuit_name = "Marina Bay Street Circuit"
+        elif "austin" in clean_race or "cota" in clean_race or "americas" in clean_race or "united states" in clean_race:
+            session_key = 11389
+            circuit_name = "Circuit of the Americas"
+    elif args.round == 19:
+        session_key = 11389
+        circuit_name = "Circuit of the Americas"
     elif args.round == 24:
         session_key = 9662
         circuit_name = "Yas Marina Circuit"

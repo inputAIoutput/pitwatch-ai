@@ -27,13 +27,17 @@ def create_app(
     # Attach LiveSessionState
     if session_state is None:
         import json
-        from pathlib import Path
-        default_state = LiveSessionState(session_key=11388, circuit_name="Marina Bay Street Circuit", year=2026)
+        # Prefer COTA 11389 (latest practice session) if cached, otherwise 11388
+        cota_cached = (Path("data/cache/openf1") / "drivers_session_key-11389.json").exists()
+        active_key = 11389 if cota_cached else 11388
+        active_circuit = "Circuit of the Americas" if cota_cached else "Marina Bay Street Circuit"
+        default_state = LiveSessionState(session_key=active_key, circuit_name=active_circuit, year=2026)
         for cache_name, loader in [
-            ("drivers_session_key-11388.json", default_state.load_drivers),
-            ("stints_session_key-11388.json", default_state.load_stints),
-            ("position_session_key-11388.json", default_state.load_positions),
-            ("intervals_session_key-11388.json", default_state.load_intervals),
+            (f"drivers_session_key-{active_key}.json", default_state.load_drivers),
+            (f"stints_session_key-{active_key}.json", default_state.load_stints),
+            (f"position_session_key-{active_key}.json", default_state.load_positions),
+            (f"intervals_session_key-{active_key}.json", default_state.load_intervals),
+            (f"laps_session_key-{active_key}.json", default_state.load_laps),
         ]:
             cache_file = Path("data/cache/openf1") / cache_name
             if cache_file.exists():
@@ -42,7 +46,7 @@ def create_app(
                         loader(json.load(f))
                 except Exception:
                     pass
-        weather_file = Path("data/cache/openf1/weather_session_key-11388.json")
+        weather_file = Path(f"data/cache/openf1/weather_session_key-{active_key}.json")
         if weather_file.exists():
             try:
                 with open(weather_file, "r", encoding="utf-8") as f:
