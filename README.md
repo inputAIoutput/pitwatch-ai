@@ -100,10 +100,9 @@ pip install fastapi "uvicorn[standard]" websockets pydantic httpx requests fastf
 ```bash
 pip install --upgrade pip
 pip install -r requirements.txt
-pip install signalrcore requests pytest pytest-asyncio
 ```
 
-> **Note:** `signalrcore` and `requests` are required for `--live --source livef1` SignalR Core streaming.
+> **Note:** `signalrcore` and `requests` are required for `--live --source livef1` SignalR Core streaming (included in both options above).
 
 ---
 
