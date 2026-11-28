@@ -26,6 +26,20 @@ CIRCUIT_PRESETS: Dict[str, CircuitBounds] = {
     "cota": CircuitBounds(min_x=-3300.0, max_x=16500.0, min_y=-4500.0, max_y=7000.0),
     "circuit of the americas": CircuitBounds(min_x=-3300.0, max_x=16500.0, min_y=-4500.0, max_y=7000.0),
     "united states": CircuitBounds(min_x=-3300.0, max_x=16500.0, min_y=-4500.0, max_y=7000.0),
+    "interlagos": CircuitBounds(min_x=-4500.0, max_x=2800.0, min_y=-9000.0, max_y=2300.0),
+    "brazil": CircuitBounds(min_x=-4500.0, max_x=2800.0, min_y=-9000.0, max_y=2300.0),
+    "sao paulo": CircuitBounds(min_x=-4500.0, max_x=2800.0, min_y=-9000.0, max_y=2300.0),
+    "são paulo": CircuitBounds(min_x=-4500.0, max_x=2800.0, min_y=-9000.0, max_y=2300.0),
+    "autodromo jose carlos pace": CircuitBounds(min_x=-4500.0, max_x=2800.0, min_y=-9000.0, max_y=2300.0),
+    "las vegas": CircuitBounds(min_x=-8500.0, max_x=4600.0, min_y=-2900.0, max_y=19000.0),
+    "vegas": CircuitBounds(min_x=-8500.0, max_x=4600.0, min_y=-2900.0, max_y=19000.0),
+    "las vegas strip": CircuitBounds(min_x=-8500.0, max_x=4600.0, min_y=-2900.0, max_y=19000.0),
+    "las vegas strip circuit": CircuitBounds(min_x=-8500.0, max_x=4600.0, min_y=-2900.0, max_y=19000.0),
+    "lusail": CircuitBounds(min_x=-5000.0, max_x=8600.0, min_y=-5200.0, max_y=10600.0),
+    "losail": CircuitBounds(min_x=-5000.0, max_x=8600.0, min_y=-5200.0, max_y=10600.0),
+    "qatar": CircuitBounds(min_x=-5000.0, max_x=8600.0, min_y=-5200.0, max_y=10600.0),
+    "qatar grand prix": CircuitBounds(min_x=-5000.0, max_x=8600.0, min_y=-5200.0, max_y=10600.0),
+    "lusail international circuit": CircuitBounds(min_x=-5000.0, max_x=8600.0, min_y=-5200.0, max_y=10600.0),
 }
 
 
@@ -36,12 +50,16 @@ class TrackCenterline:
         self,
         waypoints: List[Tuple[float, float]],
         sector_splits: Optional[Tuple[float, float]] = (0.33, 0.66),
+        waypoint_progress: Optional[List[float]] = None,
     ):
         if len(waypoints) < 3:
             raise ValueError("Track centerline requires at least 3 waypoints to form a loop.")
 
         self.waypoints: List[Tuple[float, float]] = waypoints
         self.sector_splits: Tuple[float, float] = sector_splits or (0.33, 0.66)
+        self.waypoint_progress: Optional[List[float]] = (
+            waypoint_progress if (waypoint_progress and len(waypoint_progress) == len(waypoints)) else None
+        )
 
         # Precompute segment geometry
         n = len(waypoints)
@@ -88,6 +106,8 @@ class TrackCenterline:
 
         best_dist_sq = float("inf")
         best_arc_dist = 0.0
+        best_idx = 0
+        best_t = 0.0
 
         for i in range(start_idx, end_idx):
             ax, ay = self.waypoints[i]
@@ -111,14 +131,54 @@ class TrackCenterline:
                 best_dist_sq = dist_sq
                 seg_arc = self.cumulative_dist[i] + t_clamped * self.segments_len[i]
                 best_arc_dist = seg_arc
+                best_idx = i
+                best_t = t_clamped
 
-        progress = best_arc_dist / self.total_length
+        if self.waypoint_progress is not None:
+            p0 = self.waypoint_progress[best_idx]
+            p1 = self.waypoint_progress[best_idx + 1] if best_idx + 1 < n else 1.0
+            progress = p0 + best_t * (p1 - p0)
+        else:
+            progress = best_arc_dist / self.total_length
+
         if progress >= 0.999:
             w0 = self.waypoints[0]
             d0_sq = (x - w0[0]) ** 2 + (y - w0[1]) ** 2
             if d0_sq < 100.0:
                 progress = 0.0
         return max(0.0, min(1.0, progress))
+
+    def point_at_progress(self, progress: float) -> Tuple[float, float]:
+        """Returns the (x, y) track centerline coordinate for a normalized progress in [0.0, 1.0]."""
+        p = max(0.0, min(1.0, float(progress)))
+        n = len(self.waypoints)
+        if self.waypoint_progress is not None:
+            for i in range(n):
+                p0 = self.waypoint_progress[i]
+                p1 = self.waypoint_progress[i + 1] if i + 1 < n else 1.0
+                if p0 <= p <= p1 or i == n - 1:
+                    seg_p = p1 - p0
+                    t = (p - p0) / seg_p if seg_p > 0.0 else 0.0
+                    t_clamped = max(0.0, min(1.0, t))
+                    w1 = self.waypoints[i]
+                    w2 = self.waypoints[(i + 1) % n]
+                    return (
+                        w1[0] + t_clamped * (w2[0] - w1[0]),
+                        w1[1] + t_clamped * (w2[1] - w1[1]),
+                    )
+        target_dist = p * self.total_length
+        for i in range(n):
+            d_start = self.cumulative_dist[i]
+            seg_len = self.segments_len[i]
+            if d_start <= target_dist <= (d_start + seg_len) or i == n - 1:
+                t = (target_dist - d_start) / seg_len if seg_len > 0.0 else 0.0
+                t_clamped = max(0.0, min(1.0, t))
+                p1 = self.waypoints[i]
+                p2 = self.waypoints[(i + 1) % n]
+                x = p1[0] + t_clamped * (p2[0] - p1[0])
+                y = p1[1] + t_clamped * (p2[1] - p1[1])
+                return x, y
+        return self.waypoints[0]
 
 
 # Calibrated 2D Track Centerline Waypoints (ordered loop from Start/Finish through S1 -> S2 -> S3 -> S/F)
@@ -358,7 +418,81 @@ CIRCUIT_WAYPOINTS: Dict[str, List[Tuple[float, float]]] = {
         (-2046.0, 85.0),      # Pit lane entry divider
         (-1175.0, -513.0),    # Start / Finish line return
     ],
+    # Autódromo José Carlos Pace (Interlagos / São Paulo Grand Prix): 4.309 km, 15 turns
+    # Calibrated against high-fidelity 90 surveyed waypoints matching frontend INTERLAGOS_WAYPOINTS
+    "interlagos": [
+        (-3572.2, -5676.1), (-3452.8, -6127.5), (-3332.4, -6578.4), (-3210.1, -7029.3), (-3084.2, -7479.0),
+        (-2938.5, -7922.5), (-2721.4, -8333.9), (-2316.9, -8510.1), (-1936.2, -8248.0), (-1519.0, -8080.2),
+        (-1082.5, -8242.9), (-629.9, -8353.1), (-168.5, -8301.1), (257.0, -8115.8), (607.1, -7809.0),
+        (860.0, -7418.6), (1018.1, -6979.6), (1133.0, -6527.0), (1246.9, -6074.4), (1355.7, -5620.2),
+        (1465.2, -5166.5), (1579.1, -4713.3), (1695.1, -4261.3), (1811.6, -3808.8), (1930.9, -3357.3),
+        (2049.9, -2905.9), (2171.5, -2455.0), (2294.1, -2004.7), (2399.6, -1550.5), (2336.4, -1092.8),
+        (1993.3, -793.4), (1541.1, -683.2), (1075.0, -675.3), (624.2, -788.3), (233.0, -1039.1),
+        (-88.2, -1375.9), (-358.3, -1757.3), (-627.4, -2138.6), (-894.9, -2521.7), (-1154.8, -2909.3),
+        (-1415.8, -3296.9), (-1686.6, -3676.6), (-2043.2, -3969.8), (-2491.4, -4085.6), (-2940.7, -3980.5),
+        (-3292.9, -3681.1), (-3494.1, -3262.4), (-3588.2, -2805.3), (-3578.7, -2340.9), (-3278.3, -2046.0),
+        (-2851.3, -2226.8), (-2402.0, -2249.4), (-2220.6, -1851.6), (-2421.7, -1436.3), (-2735.6, -1091.1),
+        (-3013.7, -716.5), (-3201.3, -291.1), (-3177.2, 164.9), (-2771.0, 182.4), (-2454.5, -157.8),
+        (-2149.0, -509.7), (-1726.0, -692.8), (-1263.5, -686.0), (-835.8, -506.4), (-510.6, -175.8),
+        (-263.1, 220.2), (-26.6, 622.5), (189.2, 1036.1), (146.1, 1480.8), (-242.6, 1729.4),
+        (-690.5, 1857.6), (-1155.5, 1883.0), (-1616.9, 1813.5), (-2065.1, 1683.6), (-2490.7, 1492.6),
+        (-2880.1, 1236.1), (-3212.3, 909.0), (-3475.8, 524.8), (-3673.3, 102.1), (-3817.8, -341.9),
+        (-3922.6, -796.8), (-4020.4, -1253.3), (-4093.8, -1714.3), (-4133.5, -2179.3), (-4137.9, -2646.6),
+        (-4111.6, -3112.1), (-4049.2, -3574.9), (-3967.5, -4034.8), (-3867.1, -4490.7), (-3757.2, -4944.4),
+    ],
+    # Las Vegas Strip Circuit (Las Vegas Grand Prix 2026): 6.201 km, 17 turns
+    # Calibrated against 90 surveyed waypoints from Session 11415 (21.11.2026 Practice 3)
+    "las vegas": [
+        (2071.0, -614.0), (2523.0, -100.0), (2979.7, 409.9), (3437.3, 919.0), (3792.2, 1486.3),
+        (3385.4, 1970.8), (2732.3, 1846.6), (2213.1, 1403.9), (1598.4, 1165.5), (978.3, 1431.1),
+        (617.3, 1998.3), (528.8, 2675.8), (485.0, 3358.9), (455.3, 4042.8), (427.4, 4726.7),
+        (402.9, 5410.8), (378.9, 6094.9), (355.1, 6779.0), (331.1, 7463.1), (306.7, 8147.2),
+        (283.4, 8831.3), (259.3, 9515.4), (253.0, 10199.1), (624.2, 10704.7), (1308.5, 10711.4),
+        (1993.0, 10716.1), (2663.6, 10826.4), (3248.1, 11175.3), (3678.5, 11701.8), (3875.0, 12349.9),
+        (3476.0, 12824.1), (3403.0, 13417.8), (3601.9, 14053.2), (3039.5, 14285.5), (2355.2, 14271.4),
+        (1670.8, 14257.2), (986.3, 14259.0), (301.8, 14265.9), (-372.9, 14374.4), (-1004.0, 14632.7),
+        (-1511.2, 15086.9), (-1854.8, 15677.0), (-2141.1, 16298.8), (-2501.3, 16878.5), (-3015.0, 17328.0),
+        (-3639.4, 17602.0), (-4308.2, 17746.0), (-4832.8, 17471.2), (-5071.7, 16833.0), (-5369.6, 16216.8),
+        (-5706.5, 15620.9), (-6032.9, 15019.2), (-6356.2, 14415.9), (-6652.4, 13799.0), (-6903.0, 13162.2),
+        (-7097.9, 12506.0), (-7282.1, 11846.8), (-7436.1, 11179.9), (-7556.1, 10506.1), (-7638.4, 9826.7),
+        (-7684.7, 9143.8), (-7695.9, 8459.4), (-7693.0, 7774.9), (-7688.1, 7090.4), (-7682.3, 6405.9),
+        (-7680.2, 5721.4), (-7683.8, 5036.9), (-7688.0, 4352.4), (-7691.9, 3667.9), (-7696.1, 2983.4),
+        (-7700.8, 2298.9), (-7709.0, 1614.4), (-7717.3, 929.9), (-7725.7, 245.4), (-7733.0, -439.0),
+        (-7605.2, -1098.9), (-7007.5, -1388.5), (-6413.9, -1698.4), (-5730.2, -1719.1), (-5045.9, -1701.7),
+        (-4361.7, -1682.4), (-3677.4, -1663.2), (-2993.2, -1645.0), (-2308.7, -1647.6), (-1624.2, -1654.7),
+        (-939.7, -1649.3), (-255.3, -1635.6), (428.1, -1598.3), (1089.6, -1437.7), (1662.0, -1067.0),
+    ],
+    # Lusail International Circuit (Qatar Grand Prix 2026): 5.419 km, 16 turns
+    "lusail": [
+        (-1051.0, -1077.0), (-1340.3, -553.1), (-1630.5, -29.7), (-1919.7, 494.2), (-2208.8, 1018.2),
+        (-2503.6, 1539.1), (-2799.0, 2059.6), (-3094.2, 2580.1), (-3389.9, 3100.4), (-3686.6, 3620.2),
+        (-3992.2, 4134.7), (-4273.0, 4662.9), (-4466.7, 5225.9), (-4265.0, 5763.1), (-3706.2, 5906.4),
+        (-3174.2, 5641.0), (-2674.5, 5311.7), (-2166.5, 4996.0), (-1592.2, 4967.9), (-1239.7, 5423.8),
+        (-1226.6, 6021.0), (-1241.0, 6619.2), (-1149.6, 7206.2), (-828.1, 7707.9), (-431.6, 8156.0),
+        (-29.9, 8599.6), (370.9, 9044.0), (773.2, 9487.1), (1187.3, 9918.3), (1752.7, 10034.5),
+        (2262.3, 9734.6), (2650.2, 9283.5), (2723.6, 8703.5), (2350.5, 8243.1), (1920.8, 7826.6),
+        (1516.6, 7385.4), (1184.1, 6891.7), (1478.3, 6501.6), (2048.3, 6673.6), (2601.9, 6900.8),
+        (3144.3, 7153.4), (3692.0, 7394.6), (4257.6, 7584.5), (4804.4, 7394.4), (4988.6, 6850.8),
+        (4654.6, 6371.5), (4265.9, 5918.1), (3975.5, 5395.8), (3789.8, 4827.8), (3468.0, 4335.4),
+        (2912.1, 4123.7), (2324.5, 4010.8), (1771.5, 3810.9), (1633.6, 3260.9), (2000.4, 2792.8),
+        (2482.7, 2440.2), (3020.7, 2179.9), (3596.7, 2020.7), (4192.8, 1978.1), (4789.9, 2013.9),
+        (5384.5, 2081.9), (5978.4, 2154.7), (6572.2, 2222.4), (7143.5, 2070.5), (7574.3, 1662.0),
+        (7870.8, 1142.9), (8043.1, 575.0), (7886.1, 6.8), (7561.6, -495.6), (7226.0, -968.0),
+        (6700.0, -1215.3), (6107.6, -1139.4), (5524.4, -1005.3), (4938.8, -881.8), (4349.1, -780.4),
+        (3773.3, -881.9), (3386.0, -1329.7), (3119.2, -1865.0), (2869.6, -2408.9), (2609.6, -2947.9),
+        (2336.7, -3480.5), (2054.9, -4008.5), (1704.0, -4488.1), (1136.0, -4589.3), (681.4, -4221.9),
+        (392.9, -3697.9), (106.5, -3172.4), (-184.2, -2649.3), (-474.3, -2125.9), (-762.1, -1601.1),
+    ],
 }
+
+INTERLAGOS_WAYPOINT_PROGRESS = [
+    0.0, 0.008, 0.017, 0.025, 0.033, 0.042, 0.052, 0.066, 0.08, 0.094, 0.109, 0.125, 0.141, 0.155, 0.168,
+    0.179, 0.188, 0.196, 0.204, 0.213, 0.221, 0.229, 0.237, 0.245, 0.254, 0.262, 0.27, 0.279, 0.287, 0.294,
+    0.307, 0.323, 0.339, 0.354, 0.368, 0.38, 0.391, 0.402, 0.413, 0.424, 0.435, 0.446, 0.459, 0.475, 0.49,
+    0.503, 0.513, 0.521, 0.528, 0.539, 0.554, 0.57, 0.578, 0.588, 0.6, 0.611, 0.621, 0.628, 0.642, 0.654,
+    0.666, 0.681, 0.696, 0.711, 0.724, 0.734, 0.744, 0.754, 0.762, 0.775, 0.791, 0.807, 0.823, 0.838, 0.853,
+    0.867, 0.879, 0.89, 0.9, 0.908, 0.917, 0.925, 0.932, 0.94, 0.947, 0.955, 0.963, 0.97, 0.979, 0.987,
+]
 # Alias mapping for circuit name lookups
 CIRCUIT_WAYPOINTS["kuala lumpur"] = CIRCUIT_WAYPOINTS["sepang"]
 CIRCUIT_WAYPOINTS["marina bay"] = CIRCUIT_WAYPOINTS["singapore"]
@@ -366,6 +500,26 @@ CIRCUIT_WAYPOINTS["marina bay street circuit"] = CIRCUIT_WAYPOINTS["singapore"]
 CIRCUIT_WAYPOINTS["cota"] = CIRCUIT_WAYPOINTS["austin"]
 CIRCUIT_WAYPOINTS["circuit of the americas"] = CIRCUIT_WAYPOINTS["austin"]
 CIRCUIT_WAYPOINTS["united states"] = CIRCUIT_WAYPOINTS["austin"]
+CIRCUIT_WAYPOINTS["brazil"] = CIRCUIT_WAYPOINTS["interlagos"]
+CIRCUIT_WAYPOINTS["sao paulo"] = CIRCUIT_WAYPOINTS["interlagos"]
+CIRCUIT_WAYPOINTS["são paulo"] = CIRCUIT_WAYPOINTS["interlagos"]
+CIRCUIT_WAYPOINTS["autodromo jose carlos pace"] = CIRCUIT_WAYPOINTS["interlagos"]
+CIRCUIT_WAYPOINTS["vegas"] = CIRCUIT_WAYPOINTS["las vegas"]
+CIRCUIT_WAYPOINTS["las vegas strip"] = CIRCUIT_WAYPOINTS["las vegas"]
+CIRCUIT_WAYPOINTS["las vegas strip circuit"] = CIRCUIT_WAYPOINTS["las vegas"]
+CIRCUIT_WAYPOINTS["losail"] = CIRCUIT_WAYPOINTS["lusail"]
+CIRCUIT_WAYPOINTS["qatar"] = CIRCUIT_WAYPOINTS["lusail"]
+CIRCUIT_WAYPOINTS["qatar grand prix"] = CIRCUIT_WAYPOINTS["lusail"]
+CIRCUIT_WAYPOINTS["lusail international circuit"] = CIRCUIT_WAYPOINTS["lusail"]
+
+LAS_VEGAS_WAYPOINT_PROGRESS = [
+    0.0, 0.0111, 0.0222, 0.0333, 0.0444, 0.0556, 0.0667, 0.0778, 0.0889, 0.1, 0.1111, 0.1222, 0.1333, 0.1444, 0.1556,
+    0.1667, 0.1778, 0.1889, 0.2, 0.2111, 0.2222, 0.2333, 0.2444, 0.2556, 0.2667, 0.2778, 0.2889, 0.3, 0.3111, 0.3222,
+    0.3333, 0.3444, 0.3556, 0.3667, 0.3778, 0.3889, 0.4, 0.4111, 0.4222, 0.4333, 0.4444, 0.4556, 0.4667, 0.4778, 0.4889,
+    0.5, 0.5111, 0.5222, 0.5333, 0.5444, 0.5556, 0.5667, 0.5778, 0.5889, 0.6, 0.6111, 0.6222, 0.6333, 0.6444, 0.6556,
+    0.6667, 0.6778, 0.6889, 0.7, 0.7111, 0.7222, 0.7333, 0.7444, 0.7556, 0.7667, 0.7778, 0.7889, 0.8, 0.8111, 0.8222,
+    0.8333, 0.8444, 0.8556, 0.8667, 0.8778, 0.8889, 0.9, 0.9111, 0.9222, 0.9333, 0.9444, 0.9556, 0.9667, 0.9778, 0.9889,
+]
 
 
 
@@ -392,7 +546,19 @@ class CoordinateNormalizer:
             key, CircuitBounds(min_x=-5000.0, max_x=5000.0, min_y=-5000.0, max_y=5000.0)
         )
         waypoints = CIRCUIT_WAYPOINTS.get(key)
-        centerline = TrackCenterline(waypoints=waypoints) if waypoints else None
+        if key in ("interlagos", "brazil", "sao paulo", "são paulo", "autodromo jose carlos pace"):
+            waypoint_prog = INTERLAGOS_WAYPOINT_PROGRESS
+            sector_splits = (0.261, 0.777)
+        elif key in ("las vegas", "vegas", "las vegas strip", "las vegas strip circuit"):
+            waypoint_prog = LAS_VEGAS_WAYPOINT_PROGRESS
+            sector_splits = (0.2719, 0.5509)
+        elif key in ("lusail", "losail", "qatar", "qatar grand prix", "lusail international circuit"):
+            waypoint_prog = LAS_VEGAS_WAYPOINT_PROGRESS
+            sector_splits = (0.333, 0.689)
+        else:
+            waypoint_prog = None
+            sector_splits = (0.33, 0.66)
+        centerline = TrackCenterline(waypoints=waypoints, sector_splits=sector_splits, waypoint_progress=waypoint_prog) if waypoints else None
         return cls(bounds=bounds, centerline=centerline)
 
     def normalize_point(self, x: float, y: float) -> Tuple[float, float]:
@@ -428,3 +594,11 @@ class CoordinateNormalizer:
         angle = math.atan2(ny, nx)  # [-pi, pi]
         prog = (angle + math.pi) / (2.0 * math.pi)
         return max(0.0, min(1.0, prog))
+
+    def point_at_progress(self, progress: float) -> Tuple[float, float]:
+        """Returns Cartesian (x, y) coordinates for a normalized progress [0.0, 1.0]."""
+        if self.centerline is not None:
+            return self.centerline.point_at_progress(progress)
+        p = max(0.0, min(1.0, float(progress)))
+        angle = p * 2.0 * math.pi
+        return math.cos(angle) * 3000.0, math.sin(angle) * 3000.0

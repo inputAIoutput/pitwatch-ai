@@ -1,8 +1,10 @@
 import asyncio
+import base64
 import json
 import os
 import threading
 import time
+import zlib
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional
 import requests
@@ -43,10 +45,12 @@ class LiveF1Source:
         "TrackStatus",
         "TeamRadio",
         "SessionInfo",
+        "ExtrapolatedClock",
         "DriverList",
         "CurrentTyres",
         "TimingData",
         "TimingAppData",
+        "TimingStats",
         "LapCount",
     ]
 
@@ -65,11 +69,16 @@ class LiveF1Source:
         self.poll_interval = poll_interval
         self.state: Optional[LiveSessionState] = None
         self.is_running = True
+        self.is_live = True
         self.session_time = 0.0
         self.session_path: str = ""
         self._queue: asyncio.Queue = asyncio.Queue()
         self._client = None
         self._client_thread = None
+        self._pending_pos_timers: List[asyncio.TimerHandle] = []
+        self._pending_car_timers: List[asyncio.TimerHandle] = []
+        self._last_pos_utc: str = ""
+        self._last_car_utc: str = ""
 
     def bind_state(self, state: LiveSessionState) -> None:
         self.state = state
@@ -220,24 +229,86 @@ class LiveF1Source:
             for s_info in session_info:
                 self.state.update_session_info(s_info)
 
+        # 5b. Parse ExtrapolatedClock (live session countdown)
+        ext_clock = records.get("ExtrapolatedClock", [])
+        if self.state and ext_clock and hasattr(self.state, "update_extrapolated_clock"):
+            for clk in ext_clock:
+                if isinstance(clk, dict):
+                    self.state.update_extrapolated_clock(clk)
+
         # 6. Parse Track Status (TrackStatus)
         track_status = records.get("TrackStatus", [])
         if self.state and track_status:
             for ts in track_status:
-                status_code = str(ts.get("Status", ""))
-                msg_str = str(ts.get("Message", "")).upper()
-                if status_code in ("4", "5") or "RED" in msg_str:
+                if not isinstance(ts, dict):
+                    continue
+                status_code = str(ts.get("Status", "")).strip()
+                msg_str = str(ts.get("Message", "")).upper().strip()
+                if status_code == "1" or msg_str in ("ALLCLEAR", "ALL CLEAR", "CLEAR", "GREEN"):
+                    self.state.add_race_control_message({
+                        "Message": "TRACK CLEAR",
+                        "Flag": "CLEAR",
+                        "Scope": "Track",
+                        "Category": "Flag",
+                    })
+                elif status_code == "2" or msg_str == "YELLOW":
+                    self.state.add_race_control_message({
+                        "Message": "YELLOW FLAG",
+                        "Flag": "YELLOW",
+                        "Scope": "Track",
+                        "Category": "Flag",
+                    })
+                elif status_code == "4" or "SCDEPLOYED" in msg_str or msg_str == "SAFETY CAR":
+                    self.state.add_race_control_message({
+                        "Message": "SAFETY CAR DEPLOYED",
+                        "Flag": "YELLOW",
+                        "Scope": "Track",
+                        "Category": "SafetyCar",
+                        "Status": "DEPLOYED",
+                    })
+                elif status_code == "5" or "RED" in msg_str:
                     self.state.add_race_control_message({
                         "Message": f"TRACK STATUS {status_code}: {msg_str or 'RED FLAG - SESSION SUSPENDED / DELAYED'}",
                         "Flag": "RED",
+                        "Scope": "Track",
                         "Category": "Flag",
+                    })
+                elif status_code == "6" or "VSCDEPLOYED" in msg_str:
+                    self.state.add_race_control_message({
+                        "Message": "VIRTUAL SAFETY CAR DEPLOYED",
+                        "Flag": "YELLOW",
+                        "Scope": "Track",
+                        "Category": "SafetyCar",
+                        "Status": "DEPLOYED",
+                    })
+                elif status_code == "7" or "VSCENDING" in msg_str:
+                    self.state.add_race_control_message({
+                        "Message": "VIRTUAL SAFETY CAR ENDING",
+                        "Flag": "YELLOW",
+                        "Scope": "Track",
+                        "Category": "SafetyCar",
+                        "Status": "ENDING",
                     })
 
         # 7. Parse Race Control (RaceControlMessages)
         rcm_list = records.get("RaceControlMessages", [])
         if self.state and rcm_list:
-            for rcm in rcm_list:
-                self.state.add_race_control_message(rcm)
+            if isinstance(rcm_list, dict):
+                raw_inner = rcm_list.get("Messages", rcm_list)
+                rcm_items = list(raw_inner.values()) if isinstance(raw_inner, dict) else (raw_inner if isinstance(raw_inner, list) else [rcm_list])
+            else:
+                rcm_items = rcm_list
+            for rcm in rcm_items:
+                if not isinstance(rcm, dict):
+                    continue
+                if "Messages" in rcm:
+                    inner = rcm["Messages"]
+                    sub_items = list(inner.values()) if isinstance(inner, dict) else (inner if isinstance(inner, list) else [])
+                    for sub in sub_items:
+                        if isinstance(sub, dict):
+                            self.state.add_race_control_message(sub)
+                else:
+                    self.state.add_race_control_message(rcm)
 
         # 8. Parse Current Tyres (CurrentTyres)
         tyres_list = records.get("CurrentTyres", [])
@@ -259,6 +330,13 @@ class LiveF1Source:
             for ta in timing_app_list:
                 if isinstance(ta, dict):
                     self.state.update_timing_app_data(ta)
+
+        # 9b. Parse Timing Stats (official Personal Best Sectors S1/S2/S3 & Personal Best Lap)
+        timing_stats_list = records.get("TimingStats", [])
+        if self.state and timing_stats_list and hasattr(self.state, "update_timing_stats"):
+            for ts_item in timing_stats_list:
+                if isinstance(ts_item, dict):
+                    self.state.update_timing_stats(ts_item)
 
         # 10. Parse Lap Count (LapCount)
         lap_count_list = records.get("LapCount", [])
@@ -318,104 +396,100 @@ class LiveF1Source:
         """Connects directly to F1 SignalR Core endpoint using websockets with session stickiness and authToken."""
         import websockets
 
-        s = requests.Session()
-        negotiate_params = {}
-        if token:
-            negotiate_params["authToken"] = token
-
-        negotiate_url = "https://livetiming.formula1.com/signalrcore/negotiate"
-        headers = {
-            "User-Agent": "BestHTTP",
-            "Accept-Encoding": "gzip, identity",
-        }
-        if self.f1_cookie:
-            headers["Cookie"] = self.f1_cookie
-
-        try:
-            r = s.post(negotiate_url, params=negotiate_params, headers=headers, timeout=10)
-            if r.status_code != 200:
-                print(f"[PitWatch AI] [WARN] SignalR Core negotiate returned HTTP {r.status_code}: {r.text}")
-                return
-            data = r.json()
-            conn_id = data.get("connectionId")
-        except Exception as e:
-            print(f"[PitWatch AI] [WARN] Failed to negotiate with F1 SignalR Core: {e}")
-            return
-
-        cookie_str = "; ".join(f"{k}={v}" for k, v in s.cookies.items())
-        ws_headers = {
-            "User-Agent": "BestHTTP",
-        }
-        if cookie_str:
-            ws_headers["Cookie"] = cookie_str
-
-        ws_url = f"wss://livetiming.formula1.com/signalrcore?id={conn_id}"
-        if token:
-            ws_url += f"&authToken={token}"
-
-        print("[PitWatch AI] Connecting to official Formula 1 Live Timing SignalR Core stream...")
-
         async def _ws_loop():
-            async with websockets.connect(ws_url, additional_headers=ws_headers) as ws:
-                # 1. Send protocol handshake
-                await ws.send(json.dumps({"protocol": "json", "version": 1}) + chr(0x1e))
-                await asyncio.wait_for(ws.recv(), timeout=5.0)
+            while self.is_running:
+                try:
+                    s = requests.Session()
+                    negotiate_params = {}
+                    if token:
+                        negotiate_params["authToken"] = token
 
-                # 2. Subscribe to topics
-                sub_msg = json.dumps({
-                    "type": 1,
-                    "invocationId": "0",
-                    "target": "Subscribe",
-                    "arguments": [self.TOPICS]
-                }) + chr(0x1e)
-                await ws.send(sub_msg)
-                print("[PitWatch AI] [CONNECTED] Connected to Formula 1 Live Timing SignalR Core stream!")
+                    negotiate_url = "https://livetiming.formula1.com/signalrcore/negotiate"
+                    headers = {
+                        "User-Agent": "BestHTTP",
+                        "Accept-Encoding": "gzip, identity",
+                    }
+                    if self.f1_cookie:
+                        headers["Cookie"] = self.f1_cookie
 
-                # 3. Message loop
-                while self.is_running:
-                    try:
-                        raw = await asyncio.wait_for(ws.recv(), timeout=self.poll_interval)
-                        for part in raw.split(chr(0x1e)):
-                            if not part.strip():
-                                continue
-                            try:
-                                msg = json.loads(part)
-                            except Exception:
-                                continue
-
-                            # Handle ping
-                            if msg.get("type") == 6:
-                                await ws.send(json.dumps({"type": 6}) + chr(0x1e))
-                                continue
-
-                            # Handle initial snapshot
-                            if msg.get("type") == 3:
-                                result = msg.get("result", {})
-                                if isinstance(result, dict):
-                                    for t, p in result.items():
-                                        self._parse_and_enqueue_topic(loop, t, p, None)
-
-                            # Handle live invocation feed
-                            elif msg.get("type") == 1 and msg.get("target") == "feed":
-                                args = msg.get("arguments", [])
-                                if isinstance(args, list) and len(args) >= 2:
-                                    t = args[0]
-                                    p = args[1]
-                                    ts = args[2] if len(args) > 2 else None
-                                    self._parse_and_enqueue_topic(loop, t, p, ts)
-                    except asyncio.TimeoutError:
+                    r = s.post(negotiate_url, params=negotiate_params, headers=headers, timeout=10)
+                    if r.status_code != 200:
+                        print(f"[PitWatch AI] [WARN] SignalR Core negotiate returned HTTP {r.status_code}: {r.text}")
+                        await asyncio.sleep(2.0)
                         continue
+                    data = r.json()
+                    conn_id = data.get("connectionId")
+                    if not conn_id:
+                        await asyncio.sleep(2.0)
+                        continue
+
+                    cookie_str = "; ".join(f"{k}={v}" for k, v in s.cookies.items())
+                    ws_headers = {"User-Agent": "BestHTTP"}
+                    if cookie_str:
+                        ws_headers["Cookie"] = cookie_str
+
+                    ws_url = f"wss://livetiming.formula1.com/signalrcore?id={conn_id}"
+                    if token:
+                        ws_url += f"&authToken={token}"
+
+                    print("[PitWatch AI] Connecting to official Formula 1 Live Timing SignalR Core stream...")
+                    async with websockets.connect(ws_url, additional_headers=ws_headers) as ws:
+                        # 1. Send protocol handshake
+                        await ws.send(json.dumps({"protocol": "json", "version": 1}) + chr(0x1e))
+                        await ws.recv()
+
+                        # 2. Subscribe to topics
+                        sub_msg = json.dumps({
+                            "type": 1,
+                            "invocationId": "0",
+                            "target": "Subscribe",
+                            "arguments": [self.TOPICS]
+                        }) + chr(0x1e)
+                        await ws.send(sub_msg)
+                        print("[PitWatch AI] [CONNECTED] Connected to Formula 1 Live Timing SignalR Core stream!")
+
+                        # 3. Stream continuously using async for (avoids ws.recv() cancellation on fragmented frames)
+                        async for raw in ws:
+                            if not self.is_running:
+                                break
+                            for part in raw.split(chr(0x1e)):
+                                if not part.strip():
+                                    continue
+                                try:
+                                    msg = json.loads(part)
+                                except Exception:
+                                    continue
+
+                                # Handle ping
+                                if msg.get("type") == 6:
+                                    await ws.send(json.dumps({"type": 6}) + chr(0x1e))
+                                    continue
+
+                                # Handle initial snapshot
+                                if msg.get("type") == 3:
+                                    result = msg.get("result", {})
+                                    if isinstance(result, dict):
+                                        for t, p in result.items():
+                                            self._parse_and_enqueue_topic(loop, t, p, None)
+
+                                # Handle live invocation feed
+                                elif msg.get("type") == 1 and msg.get("target") == "feed":
+                                    args = msg.get("arguments", [])
+                                    if isinstance(args, list) and len(args) >= 2:
+                                        t = args[0]
+                                        p = args[1]
+                                        ts = args[2] if len(args) > 2 else None
+                                        self._parse_and_enqueue_topic(loop, t, p, ts)
+                except Exception as e:
+                    if not self.is_running:
+                        break
+                    print(f"[PitWatch AI] [WARN] F1 Live Timing stream interrupted ({e}). Reconnecting in 2s...")
+                    await asyncio.sleep(2.0)
 
         try:
             asyncio.run(_ws_loop())
         except Exception as e:
-            if not token:
-                print(f"[PitWatch AI] [WARN] F1 Live Timing SignalR error (F1 TV authentication required): {e}")
-                print("  Authenticate with your F1 TV account:")
-                print("    1) Pass --token with authToken from Chrome DevTools")
-                print("    2) Or pass --f1-cookie")
-            else:
-                print(f"[PitWatch AI] [WARN] F1 Live Timing SignalR Core error: {e}")
+            print(f"[PitWatch AI] [WARN] SignalR Core worker terminated: {e}")
 
     def _parse_and_enqueue_topic(self, loop: asyncio.AbstractEventLoop, topic: str, payload: Any, ts: Any) -> None:
         """Parses raw SignalR payload for a given topic using LiveF1 ETL function_map with fallback adaptation."""
@@ -424,7 +498,121 @@ class LiveF1Source:
                 self.session_path = payload["Path"]
 
         enqueued = False
-        if function_map and topic in function_map:
+        # Direct base64+zlib decoding for Position.z and CarData.z with strict chronological sub-frame pacing
+        if topic == "Position.z" and isinstance(payload, str):
+            try:
+                dec = json.loads(zlib.decompress(base64.b64decode(payload), -zlib.MAX_WBITS).decode("utf-8"))
+                pos_entries = dec.get("Position", [])
+                if isinstance(pos_entries, list) and pos_entries:
+                    # Keep only strictly newer entries in chronological order
+                    fresh_entries = []
+                    for entry in pos_entries:
+                        e_utc = str(entry.get("Timestamp") or "")
+                        if e_utc and self._last_pos_utc and e_utc <= self._last_pos_utc:
+                            continue
+                        fresh_entries.append((e_utc, entry))
+                    if fresh_entries:
+                        if fresh_entries[-1][0]:
+                            self._last_pos_utc = fresh_entries[-1][0]
+                        step = min(0.22, 0.78 / max(1, len(fresh_entries)))
+
+                        def _schedule_pos(batch_items, dt_step):
+                            # Cancel any stale delayed sub-frames from previous bundle so timers NEVER interleave
+                            for h in self._pending_pos_timers:
+                                h.cancel()
+                            self._pending_pos_timers.clear()
+                            for idx, (_, entry) in enumerate(batch_items):
+                                cars = entry.get("Entries", {})
+                                if not isinstance(cars, dict):
+                                    continue
+                                recs = []
+                                for d_no, coords in cars.items():
+                                    if isinstance(coords, dict) and "X" in coords and "Y" in coords:
+                                        recs.append({
+                                            "DriverNo": str(d_no),
+                                            "X": float(coords["X"]),
+                                            "Y": float(coords["Y"]),
+                                            "Z": float(coords.get("Z", 0.0)),
+                                            "Status": coords.get("Status", ""),
+                                        })
+                                if recs:
+                                    if idx == 0:
+                                        self.enqueue_batch({"Position.z": recs})
+                                    else:
+                                        self._pending_pos_timers.append(
+                                            loop.call_later(idx * dt_step, self.enqueue_batch, {"Position.z": recs})
+                                        )
+
+                        loop.call_soon_threadsafe(_schedule_pos, fresh_entries, step)
+                    enqueued = True
+            except Exception:
+                pass
+            if enqueued:
+                return
+
+        if topic == "CarData.z" and isinstance(payload, str):
+            try:
+                dec = json.loads(zlib.decompress(base64.b64decode(payload), -zlib.MAX_WBITS).decode("utf-8"))
+                car_entries = dec.get("Entries", [])
+                if isinstance(car_entries, list) and car_entries:
+                    fresh_entries = []
+                    for entry in car_entries:
+                        e_utc = str(entry.get("Utc") or "")
+                        if e_utc and self._last_car_utc and e_utc <= self._last_car_utc:
+                            continue
+                        fresh_entries.append((e_utc, entry))
+                    if fresh_entries:
+                        if fresh_entries[-1][0]:
+                            self._last_car_utc = fresh_entries[-1][0]
+                        step = min(0.22, 0.78 / max(1, len(fresh_entries)))
+
+                        def _schedule_car(batch_items, dt_step):
+                            for h in self._pending_car_timers:
+                                h.cancel()
+                            self._pending_car_timers.clear()
+                            for idx, (_, entry) in enumerate(batch_items):
+                                cars = entry.get("Cars", {})
+                                if not isinstance(cars, dict):
+                                    continue
+                                recs = []
+                                for d_no, c_obj in cars.items():
+                                    ch = c_obj.get("Channels", {}) if isinstance(c_obj, dict) else {}
+                                    if not isinstance(ch, dict):
+                                        continue
+                                    raw_thr = int(ch.get("4", 0) or 0)
+                                    raw_brk = int(ch.get("5", 0) or 0)
+                                    raw_drs = int(ch.get("45", 0) or 0)
+                                    thr = 0 if raw_thr >= 104 else max(0, min(100, raw_thr))
+                                    brk = 0 if raw_brk >= 104 else max(0, min(100, raw_brk))
+                                    drs = 1 if raw_drs >= 10 else 0
+                                    recs.append({
+                                        "DriverNo": str(d_no),
+                                        "rpm": int(ch.get("0", 0) or 0),
+                                        "speed": int(ch.get("2", 0) or 0),
+                                        "n_gear": int(ch.get("3", 0) or 0),
+                                        "throttle": thr,
+                                        "brake": brk,
+                                        "drs": drs,
+                                    })
+                                if recs:
+                                    if idx == 0:
+                                        self.enqueue_batch({"CarData.z": recs})
+                                    else:
+                                        self._pending_car_timers.append(
+                                            loop.call_later(idx * dt_step, self.enqueue_batch, {"CarData.z": recs})
+                                        )
+
+                        loop.call_soon_threadsafe(_schedule_car, fresh_entries, step)
+                    enqueued = True
+            except Exception:
+                pass
+            if enqueued:
+                return
+
+        # Pass raw TimingData / TimingAppData / WeatherData / ExtrapolatedClock directly so
+        # Practice fields (TimeDiffToFastest, Sectors, Segments, Speeds) and incremental diffs are preserved.
+        raw_direct_topics = {"TimingData", "TimingAppData", "TimingStats", "ExtrapolatedClock", "WeatherData"}
+        if topic not in raw_direct_topics and function_map and topic in function_map:
             try:
                 recs = list(function_map[topic]([(ts, payload)], sessionKey=self.session_key, session_path=self.session_path))
                 if recs:
@@ -434,7 +622,12 @@ class LiveF1Source:
                 pass
 
         if not enqueued:
-            if topic == "DriverList":
+            if topic in ("WeatherData", "ExtrapolatedClock"):
+                if isinstance(payload, dict):
+                    loop.call_soon_threadsafe(self.enqueue_batch, {topic: [payload]})
+                elif isinstance(payload, list):
+                    loop.call_soon_threadsafe(self.enqueue_batch, {topic: payload})
+            elif topic == "DriverList":
                 items = []
                 if isinstance(payload, dict):
                     for k, v in payload.items():
@@ -449,7 +642,8 @@ class LiveF1Source:
             elif topic == "RaceControlMessages":
                 msgs = []
                 if isinstance(payload, dict) and "Messages" in payload:
-                    msgs = payload["Messages"]
+                    raw_m = payload["Messages"]
+                    msgs = list(raw_m.values()) if isinstance(raw_m, dict) else (raw_m if isinstance(raw_m, list) else [])
                 elif isinstance(payload, list):
                     msgs = payload
                 elif isinstance(payload, dict):
@@ -468,7 +662,7 @@ class LiveF1Source:
                                 tyres.append({"DriverNo": k, "Compound": v.get("Compound")})
                 if tyres:
                     loop.call_soon_threadsafe(self.enqueue_batch, {topic: tyres})
-            elif topic in ("TrackStatus", "TimingAppData", "TimingData", "LapCount"):
+            elif topic in ("TrackStatus", "TimingAppData", "TimingData", "TimingStats", "LapCount"):
                 if isinstance(payload, dict):
                     loop.call_soon_threadsafe(self.enqueue_batch, {topic: [payload]})
                 elif isinstance(payload, list):
@@ -509,7 +703,7 @@ class LiveF1Source:
         else:
             print("[PitWatch AI] [WARN] Neither signalrcore nor livef1 packages are installed.")
 
-    async def stream_frames(self) -> AsyncIterator[ReplayFrame]:
+    async def stream_frames(self, loop: bool = False) -> AsyncIterator[ReplayFrame]:
         """Stream frames to state and subscribers."""
         loop = asyncio.get_running_loop()
 

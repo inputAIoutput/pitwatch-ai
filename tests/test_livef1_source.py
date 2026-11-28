@@ -187,3 +187,99 @@ def test_livef1_timing_data_and_lap_count_ingestion():
     assert snap["vehicles"][1]["interval_ahead"] == 2.438
 
 
+def test_livef1_race_control_and_track_status_lifecycle():
+    source = LiveF1Source(session_key=11412, poll_interval=1.0)
+    state = LiveSessionState(session_key=11412, circuit_name="Interlagos")
+    source.bind_state(state)
+
+    # 1. Live F1 SignalR emits incremental dict-based RaceControlMessages for Sector 1 Yellow + Sector 2 Double Yellow
+    source.process_records_batch({
+        "LapCount": [{"CurrentLap": 17, "TotalLaps": 71}],
+        "RaceControlMessages": [
+            {
+                "Messages": {
+                    "41": {
+                        "Utc": "2026-11-08T17:28:00Z",
+                        "Lap": 17,
+                        "Category": "Flag",
+                        "Flag": "YELLOW",
+                        "Scope": "Sector",
+                        "Sector": 1,
+                        "Message": "YELLOW IN TRACK SECTOR 1",
+                    },
+                    "42": {
+                        "Utc": "2026-11-08T17:28:00Z",
+                        "Lap": 17,
+                        "Category": "Flag",
+                        "Flag": "DOUBLE YELLOW",
+                        "Scope": "Sector",
+                        "Sector": 2,
+                        "Message": "DOUBLE YELLOW IN TRACK SECTOR 2",
+                    },
+                }
+            }
+        ],
+    })
+
+    ts1 = state.get_active_track_status()
+    assert ts1["state"] == "DOUBLE_YELLOW"
+    assert len(ts1["situations"]) == 2
+    assert ts1["situations"][0]["flag"] == "DOUBLE_YELLOW"
+    assert ts1["situations"][0]["turn_label"] == "T1–T2 SENNA S"
+    assert ts1["situations"][1]["flag"] == "YELLOW"
+    assert ts1["situations"][1]["turn_label"] == "T1 SENNA S (ENTRY)"
+
+    # 2. Live F1 SignalR emits CLEAR for Sector 1 and Sector 2 -> transitions to GREEN_CLEAR
+    source.process_records_batch({
+        "RaceControlMessages": [
+            {
+                "Messages": {
+                    "43": {
+                        "Category": "Flag",
+                        "Flag": "CLEAR",
+                        "Scope": "Sector",
+                        "Sector": 2,
+                        "Message": "CLEAR IN TRACK SECTOR 2",
+                    },
+                    "44": {
+                        "Category": "Flag",
+                        "Flag": "CLEAR",
+                        "Scope": "Sector",
+                        "Sector": 1,
+                        "Message": "CLEAR IN TRACK SECTOR 1",
+                    },
+                }
+            }
+        ]
+    })
+
+    ts2 = state.get_active_track_status()
+    assert ts2["state"] == "GREEN_CLEAR"
+    assert ts2["situations"] == []
+    assert "T1–T2 SENNA S" in (ts2["cleared_summary"] or "")
+
+    # 3. After >6 seconds of live session time with no new flags, returns to NORMAL
+    for _ in range(8):
+        source.process_records_batch({})
+    ts3 = state.get_active_track_status()
+    assert ts3["state"] == "NORMAL"
+    assert ts3["situations"] == []
+
+    # 4. Live F1 SignalR TrackStatus code "4" (SCDeployed) and "1" (AllClear)
+    source.process_records_batch({
+        "TrackStatus": [{"Status": "4", "Message": "SCDeployed"}]
+    })
+    ts4 = state.get_active_track_status()
+    assert ts4["state"] == "SC"
+    assert len(ts4["situations"]) == 1
+    assert ts4["situations"][0]["flag"] == "SC"
+
+    source.process_records_batch({
+        "TrackStatus": [{"Status": "1", "Message": "AllClear"}]
+    })
+    ts5 = state.get_active_track_status()
+    assert ts5["state"] == "GREEN_CLEAR"
+    assert ts5["situations"] == []
+
+
+

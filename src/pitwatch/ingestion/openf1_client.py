@@ -165,4 +165,27 @@ class OpenF1Client:
             return await self._fetch_live("intervals", params)
         return await self._fetch_cached("intervals", params)
 
+    async def get_pit(
+        self,
+        session_key: int,
+        driver_number: Optional[int] = None,
+        bypass_cache: bool = False,
+    ) -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {"session_key": session_key}
+        if driver_number is not None:
+            params["driver_number"] = driver_number
+        if bypass_cache:
+            return await self._fetch_live("pit", params)
+        return await self._fetch_cached("pit", params)
+
+    async def get_race_control(
+        self,
+        session_key: int,
+        bypass_cache: bool = False,
+    ) -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {"session_key": session_key}
+        if bypass_cache:
+            return await self._fetch_live("race_control", params)
+        return await self._fetch_cached("race_control", params)
+
 

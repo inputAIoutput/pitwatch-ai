@@ -33,7 +33,7 @@ def parse_args(args=None):
     parser.add_argument("--race", type=str, default=None, help="Grand Prix / circuit name alias (e.g. 'abu dhabi', 'silverstone', 'sepang')")
     parser.add_argument("--live", action="store_true", help="Stream from live race session instead of historical replay")
     parser.add_argument("--speed", type=float, default=1.0, help="Playback speed multiplier (1x-10x)")
-    parser.add_argument("--driver", type=parse_driver_arg, default=44, help="Driver number or comma-separated list of drivers (default 44)")
+    parser.add_argument("--driver", type=parse_driver_arg, default=None, help="Driver number or comma-separated list of drivers (default: all for live/serve, 44 for replay)")
     parser.add_argument("--drivers", type=str, default=None, help="Comma-separated list of driver numbers (e.g. '44,1')")
     parser.add_argument("--frames", type=int, default=10, help="Number of frames to verify before stopping")
     parser.add_argument("--lap", type=int, default=1, help="Lap number to start replay from (default 1 for race start, 0 for pre-race garage)")
@@ -45,6 +45,8 @@ def parse_args(args=None):
     parser.add_argument("--f1-cookie", type=str, default=None, help="Formula 1 TV authenticated session cookie for LiveF1 SignalR stream")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="API server host")
     parser.add_argument("--port", type=int, default=8000, help="API server port")
+    parser.add_argument("--delay", type=float, default=0.0, help="Initial TV broadcast sync delay in seconds (0-60, default: 0 = live)")
+    parser.add_argument("--no-delay-buffer", action="store_true", help="Completely disable the TV sync delay ring buffer")
     return parser.parse_args(args)
 
 
@@ -58,8 +60,8 @@ async def main():
     args = parse_args()
     client = OpenF1Client(api_token=args.token)
 
-    session_key = 11731 if args.live else 11388
-    circuit_name = "Kuala Lumpur" if args.live else "Marina Bay Street Circuit"
+    session_key = 11420
+    circuit_name = "Las Vegas"
 
     if args.session is not None:
         session_key = args.session
@@ -77,6 +79,12 @@ async def main():
             circuit_name = "Marina Bay Street Circuit"
         elif session_key in (11389, 11390, 11396):
             circuit_name = "Circuit of the Americas"
+        elif session_key in (11405, 11406, 11407, 11408, 11412):
+            circuit_name = "Interlagos"
+        elif session_key in (11413, 11414, 11415, 11416, 11420):
+            circuit_name = "Las Vegas"
+        elif session_key in (11421, 11422, 11423, 11424, 11425):
+            circuit_name = "Lusail"
         else:
             circuit_name = f"Session {session_key}"
     elif args.race is not None:
@@ -100,17 +108,38 @@ async def main():
             session_key = 11388 if args.year == 2026 else 9606
             circuit_name = "Marina Bay Street Circuit"
         elif "austin" in clean_race or "cota" in clean_race or "americas" in clean_race or "united states" in clean_race:
-            session_key = 11389
+            session_key = 11396 if args.live else 11389
             circuit_name = "Circuit of the Americas"
+        elif "brazil" in clean_race or "interlagos" in clean_race or "sao paulo" in clean_race or "são paulo" in clean_race:
+            session_key = 11412
+            circuit_name = "Interlagos"
+        elif "vegas" in clean_race:
+            session_key = 11415
+            circuit_name = "Las Vegas"
+        elif "qatar" in clean_race or "lusail" in clean_race or "losail" in clean_race:
+            session_key = 11422
+            circuit_name = "Lusail"
     elif args.round == 19:
-        session_key = 11389
+        session_key = 11396 if args.live else 11389
         circuit_name = "Circuit of the Americas"
+    elif args.round == 21:
+        session_key = 11412
+        circuit_name = "Interlagos"
+    elif args.round == 22:
+        session_key = 11415
+        circuit_name = "Las Vegas"
     elif args.round == 24:
         session_key = 9662
         circuit_name = "Yas Marina Circuit"
 
     # Parse target drivers list upfront
-    raw_drivers = str(args.drivers if args.drivers is not None else args.driver)
+    if args.drivers is not None:
+        raw_drivers = str(args.drivers)
+    elif args.driver is not None:
+        raw_drivers = str(args.driver)
+    else:
+        raw_drivers = "all" if (args.live or args.serve) else "44"
+
     if raw_drivers.strip().lower() in ("all", "grid", "none"):
         target_drivers = None
     elif "," in raw_drivers:
@@ -123,12 +152,28 @@ async def main():
     state = LiveSessionState(session_key=session_key, circuit_name=circuit_name, year=args.year)
     start_lap = args.lap if args.lap > 0 else None
 
-    # Pre-populate driver metadata, tyre stints, and laps
+    # Pre-populate driver metadata, tyre stints, and laps (skip OpenF1 REST in livef1 SignalR mode)
     try:
+        if args.live and args.source == "livef1":
+            raise RuntimeError("LiveF1 SignalR mode — drivers populated directly from live stream")
         drivers_raw = await client.get_drivers(session_key=session_key)
-        state.load_drivers(drivers_raw, active_driver_numbers=target_drivers)
+        # When serving live API endpoints or full grid, register all 22 drivers so Timing Tower has the full grid
+        active_drvs = None if (args.serve or args.live) else target_drivers
+        state.load_drivers(drivers_raw, active_driver_numbers=active_drvs)
         stints_raw = await client.get_stints(session_key=session_key)
         state.load_stints(stints_raw)
+        try:
+            pits_raw = await client.get_pit(session_key=session_key)
+            if pits_raw:
+                state.load_pits(pits_raw)
+        except Exception:
+            pass
+        try:
+            rcm_raw = await client.get_race_control(session_key=session_key)
+            if rcm_raw:
+                state.load_race_control(rcm_raw)
+        except Exception:
+            pass
         try:
             intervals_raw = await client.get_intervals(session_key=session_key)
             state.load_intervals(intervals_raw)
@@ -173,17 +218,27 @@ async def main():
                 except Exception:
                     pass
     except Exception as e:
-        print(f"[PitWatch AI] Info: OpenF1 pre-population skipped ({e}). Using 2026 grid metadata.")
-        GRID_2026 = [
-            {
-                "driver_number": num,
-                "name_acronym": d["code"],
-                "team_name": d["team"],
-                "team_colour": d["colour"],
-            }
-            for num, d in F1_2026_GRID.items()
-        ]
-        state.load_drivers(GRID_2026, active_driver_numbers=target_drivers)
+        print(f"[PitWatch AI] Info: OpenF1 pre-population skipped ({e}).")
+        if not (args.live and args.source == "livef1"):
+            cached_drivers = Path("data/cache/openf1/drivers_session_key-11389.json")
+            if cached_drivers.exists():
+                import json
+                try:
+                    with open(cached_drivers, "r", encoding="utf-8") as f:
+                        state.load_drivers(json.load(f), active_driver_numbers=target_drivers)
+                except Exception:
+                    pass
+            if not state.drivers:
+                GRID_2026 = [
+                    {
+                        "driver_number": num,
+                        "name_acronym": d["code"],
+                        "team_name": d["team"],
+                        "team_colour": d["colour"],
+                    }
+                    for num, d in F1_2026_GRID.items()
+                ]
+                state.load_drivers(GRID_2026, active_driver_numbers=target_drivers)
 
     driver_str = "All Drivers" if target_drivers is None else ", ".join(f"#{d}" for d in target_drivers)
 
@@ -235,15 +290,32 @@ async def main():
         source.controller.play()
 
     if args.serve:
-        app = create_app(session_state=state, playback_source=source)
+        enable_buf = not args.no_delay_buffer
+        init_delay = max(0.0, min(60.0, float(args.delay))) if enable_buf else 0.0
+        app = create_app(
+            session_state=state,
+            playback_source=source,
+            enable_delay_buffer=enable_buf,
+            initial_delay_seconds=init_delay,
+            max_delay_seconds=60.0,
+        )
+        if not enable_buf:
+            print("[PitWatch AI] TV sync delay buffer DISABLED (--no-delay-buffer). Streaming direct live state.")
+        elif init_delay > 0.0:
+            print(f"[PitWatch AI] TV sync delay buffer enabled (max 60s, initial delay={init_delay:.1f}s).")
 
         async def stream_background():
             try:
-                async for _ in source.stream_frames(loop=args.loop):
-                    pass
-                print(f"[PitWatch AI] Historical replay reached end of session ({len(source.frames)} frames processed).")
+                if getattr(source, "is_live", False) or args.live:
+                    async for _ in source.stream_frames():
+                        pass
+                else:
+                    async for _ in source.stream_frames(loop=args.loop, keep_alive=True):
+                        pass
+                    frames_len = len(source.frames) if hasattr(source, "frames") else 0
+                    print(f"[PitWatch AI] Historical replay reached end of session ({frames_len} frames processed).")
             except Exception as e:
-                print(f"[PitWatch AI] [ERROR in replay stream]: {e}")
+                print(f"[PitWatch AI] [ERROR in stream]: {e}")
 
         # Run background replay and uvicorn concurrently
         print(f"[PitWatch AI] Starting FastAPI Server on http://{args.host}:{args.port}...")

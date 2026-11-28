@@ -126,7 +126,15 @@ class PaceEvaluator:
             flag_status=flag_status,
             session_time=session_time,
         )
-        self.driver_laps[driver_number].append(record)
+        existing_laps = self.driver_laps[driver_number]
+        if (
+            existing_laps
+            and existing_laps[-1].lap_number == lap_number
+            and existing_laps[-1].stint_number == stint_number
+        ):
+            existing_laps[-1] = record
+        else:
+            existing_laps.append(record)
 
         # Evaluate potential anomaly for this lap
         anomaly = self.attribute_slow_lap(

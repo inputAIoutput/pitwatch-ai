@@ -1,6 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
-from typing import Set
+from typing import Any, Optional, Set
 from fastapi import WebSocket, WebSocketDisconnect
 from pitwatch.api.schemas import PositionsStreamMessage, VehiclePositionPayload
 from pitwatch.state.session import LiveSessionState
@@ -9,8 +9,9 @@ from pitwatch.state.session import LiveSessionState
 class PositionBroadcaster:
     """Manages connected WebSocket clients and emits position arrays at 2-5Hz."""
 
-    def __init__(self, session_state: LiveSessionState):
+    def __init__(self, session_state: LiveSessionState, delay_buffer: Optional[Any] = None):
         self.session_state = session_state
+        self.delay_buffer = delay_buffer
         self.active_connections: Set[WebSocket] = set()
 
     async def connect(self, websocket: WebSocket) -> None:
@@ -21,6 +22,10 @@ class PositionBroadcaster:
         self.active_connections.discard(websocket)
 
     def build_positions_payload(self) -> dict:
+        if self.delay_buffer is not None:
+            delayed = self.delay_buffer.get_positions()
+            if delayed is not None:
+                return delayed
         raw_positions = self.session_state.get_all_normalized_positions()
         payloads = []
         for p in raw_positions:
@@ -34,10 +39,10 @@ class PositionBroadcaster:
                     x=round(p["x"], 4),
                     y=round(p["y"], 4),
                     progress=round(p["progress"], 4),
-                    speed=tel.speed if tel else p.get("speed", 0),
-                    throttle=tel.throttle if tel else 0,
-                    brake=tel.brake if tel else 0,
-                    gear=tel.gear if tel else 0,
+                    speed=tel.speed if (tel and tel.speed > 0) else p.get("speed", 0),
+                    throttle=tel.throttle if (tel and tel.speed > 0) else p.get("throttle", 0),
+                    brake=tel.brake if (tel and tel.speed > 0) else p.get("brake", 0),
+                    gear=tel.gear if (tel and tel.gear > 0) else p.get("gear", 1),
                 )
             )
         msg = PositionsStreamMessage(

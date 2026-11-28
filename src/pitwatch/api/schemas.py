@@ -15,6 +15,16 @@ class DriverMeta(BaseModel):
     tyre_age_laps: int = 0
     in_pit: bool = False
     pit_stops: int = 0
+    last_pit_duration: Optional[float] = None
+    last_pit_stop_duration: Optional[float] = None
+    last_pit_lap: Optional[int] = None
+    seconds_since_last_pit: Optional[float] = None
+    tyre_deg_rate: Optional[float] = None
+    tyre_pace_delta_5l: Optional[float] = None
+    avg_pace_5l: Optional[float] = None
+    tyre_deg_status: str = "WARMING"
+    tyre_clean_laps_in_window: int = 0
+    tyre_sc_filtered: bool = False
     last_lap_time: Optional[float] = None
     last_lap_time_formatted: Optional[str] = None
     gap_to_leader: float = 0.0
@@ -24,6 +34,25 @@ class DriverMeta(BaseModel):
     is_retired: bool = False
     status: str = "ON TRACK"
     retirement_lap: Optional[int] = None
+
+
+class TrackSituationSchema(BaseModel):
+    id: str
+    flag: str
+    timing_sector: str = "S1"
+    marshal_sector: Optional[int] = None
+    turn_label: str = ""
+    turn_number: Optional[int] = None
+    message: str = ""
+    lap_number: Optional[int] = None
+
+
+class TrackStatusSchema(BaseModel):
+    state: str = "NORMAL"  # NORMAL, YELLOW, DOUBLE_YELLOW, VSC, SC, RED, GREEN_CLEAR
+    headline: str = "TRACK CLEAR"
+    situations: List[TrackSituationSchema] = Field(default_factory=list)
+    cleared_summary: Optional[str] = None
+    updated_at_lap: Optional[int] = None
 
 
 class SessionCurrentResponse(BaseModel):
@@ -37,6 +66,7 @@ class SessionCurrentResponse(BaseModel):
     total_laps: int = 52
     total_drivers: int
     fastest_lap: Optional[FastestLapRecord] = None
+    track_status: Optional[TrackStatusSchema] = None
     drivers: List[DriverMeta]
 
 
@@ -62,12 +92,34 @@ class VehicleTelemetrySnapshot(BaseModel):
     interval_ahead_formatted: str = "-"
     in_pit: bool = False
     pit_stops: int = 0
+    last_pit_duration: Optional[float] = None
+    last_pit_stop_duration: Optional[float] = None
+    last_pit_lap: Optional[int] = None
+    seconds_since_last_pit: Optional[float] = None
+    tyre_deg_rate: Optional[float] = None
+    tyre_pace_delta_5l: Optional[float] = None
+    avg_pace_5l: Optional[float] = None
+    tyre_deg_status: str = "WARMING"
+    tyre_clean_laps_in_window: int = 0
+    tyre_sc_filtered: bool = False
     last_lap_time: Optional[float] = None
     last_lap_time_formatted: Optional[str] = None
+    best_lap_time: Optional[float] = None
+    best_lap_time_formatted: Optional[str] = None
+    best_lap_number: Optional[int] = None
+    recent_laps: List[dict] = Field(default_factory=list)
+    active_lap_time: Optional[float] = None
+    active_lap_time_formatted: Optional[str] = None
     tyre_age: int = 0
     sector1_time: Optional[float] = None
     sector2_time: Optional[float] = None
     sector3_time: Optional[float] = None
+    active_s1: Optional[float] = None
+    active_s2: Optional[float] = None
+    active_s3: Optional[float] = None
+    best_s1: Optional[float] = None
+    best_s2: Optional[float] = None
+    best_s3: Optional[float] = None
     is_retired: bool = False
     status: str = "ON TRACK"
     retirement_lap: Optional[int] = None
@@ -77,6 +129,9 @@ class VehicleTelemetrySnapshot(BaseModel):
 class LiveTelemetryResponse(BaseModel):
     session_key: int
     session_time: float
+    session_name: Optional[str] = None
+    session_remaining_seconds: Optional[int] = None
+    session_total_seconds: Optional[int] = None
     current_lap: int = 1
     total_laps: int = 62
     circuit_name: str = "Marina Bay Street Circuit"
@@ -84,6 +139,7 @@ class LiveTelemetryResponse(BaseModel):
     track_temperature: Optional[float] = None
     air_temperature: Optional[float] = None
     rainfall: int = 0
+    track_status: Optional[TrackStatusSchema] = None
     vehicles: List[VehicleTelemetrySnapshot]
 
 
@@ -128,6 +184,18 @@ class PositionsStreamMessage(BaseModel):
     session_time: float
     timestamp: str
     positions: List[VehiclePositionPayload]
+
+
+class StreamDelayStatusResponse(BaseModel):
+    enabled: bool = True
+    delay_seconds: float = 0.0
+    max_delay_seconds: float = 60.0
+    buffered_seconds: float = 0.0
+    is_buffering: bool = False
+
+
+class StreamDelayUpdateRequest(BaseModel):
+    delay_seconds: float = Field(..., ge=0.0, description="Desired TV sync delay in seconds (0 = live / disabled)")
 
 
 class CrossoverAlertSchema(BaseModel):

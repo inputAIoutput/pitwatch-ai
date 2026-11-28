@@ -83,14 +83,39 @@ class LiveOpenF1Source:
                         car_res.extend(r)
 
                 if pos_res and self.state:
-                    self.state.load_positions(pos_res)
+                    self.state.load_positions(pos_res, merge=True)
 
-                # Periodically refresh live stint data (~every 10s at 400ms polling)
+                # Periodically refresh live stint, pit, lap, interval, and race control data (~every 10s at 400ms polling)
                 if polls_count % 25 == 1 and self.state:
                     try:
                         stints_res = await self.client.get_stints(self.session_key, bypass_cache=True)
                         if isinstance(stints_res, list) and stints_res:
                             self.state.load_stints(stints_res)
+                    except Exception:
+                        pass
+                    try:
+                        pits_res = await self.client.get_pit(self.session_key, bypass_cache=True)
+                        if isinstance(pits_res, list) and pits_res:
+                            self.state.load_pits(pits_res)
+                    except Exception:
+                        pass
+                    try:
+                        rcm_res = await self.client.get_race_control(self.session_key, bypass_cache=True)
+                        if isinstance(rcm_res, list) and rcm_res:
+                            self.state.load_race_control(rcm_res)
+                    except Exception:
+                        pass
+                    try:
+                        int_res = await self.client.get_intervals(self.session_key, bypass_cache=True)
+                        if isinstance(int_res, list) and int_res:
+                            self.state.load_intervals(int_res)
+                    except Exception:
+                        pass
+                    try:
+                        laps_res = await self.client._fetch_live("laps", {"session_key": self.session_key})
+                        if isinstance(laps_res, list) and laps_res:
+                            self.state.laps_by_driver = {}
+                            self.state.load_laps(laps_res)
                     except Exception:
                         pass
 

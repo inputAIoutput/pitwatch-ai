@@ -37,6 +37,15 @@ class LeaderboardEntry(BaseModel):
     tyre_age_laps: int = 0
     in_pit: bool = False
     pit_stops: int = 0
+    last_pit_duration: Optional[float] = None
+    last_pit_stop_duration: Optional[float] = None
+    last_pit_lap: Optional[int] = None
+    seconds_since_last_pit: Optional[float] = None
+    tyre_deg_rate: Optional[float] = None
+    tyre_pace_delta_5l: Optional[float] = None
+    tyre_deg_status: str = "WARMING"
+    tyre_clean_laps_in_window: int = 0
+    tyre_sc_filtered: bool = False
     last_lap_time: Optional[float] = None
     last_lap_time_formatted: Optional[str] = None
     is_retired: bool = False
@@ -66,6 +75,7 @@ F1_2026_GRID = {
     23: {"code": "ALB", "team": "Williams", "colour": "1868DB", "compound": TyreCompound.INTERMEDIATE},
     87: {"code": "BEA", "team": "Haas F1 Team", "colour": "9C9FA2", "compound": TyreCompound.SOFT},
     31: {"code": "OCO", "team": "Haas F1 Team", "colour": "9C9FA2", "compound": TyreCompound.INTERMEDIATE},
+    51: {"code": "CAM", "team": "Haas F1 Team", "colour": "9C9FA2", "compound": TyreCompound.SOFT},
     77: {"code": "BOT", "team": "Cadillac", "colour": "909090", "compound": TyreCompound.SOFT},
     11: {"code": "PER", "team": "Cadillac", "colour": "909090", "compound": TyreCompound.INTERMEDIATE},
 }
@@ -90,13 +100,18 @@ class DriverState:
         self.team_colour = team_colour or preset.get("colour", "E10600")
         self.grid_position = grid_position or 0
         self.current_position = grid_position or 0
+        self.official_position: Optional[int] = None
+        self.is_lapped: bool = False
+        self.laps_down: int = 0
         self.current_lap = 1
         self.current_compound = compound
         self.tyre_age_laps = 0
 
         self.gap_to_leader = 0.0
+        self.gap_to_leader_formatted: Optional[str] = None
         self.last_known_gap_to_leader: Optional[float] = None
         self.interval_ahead = 0.0
+        self.interval_ahead_formatted: Optional[str] = None
         self.last_known_interval_ahead: Optional[float] = None
         self.last_lap_time: Optional[float] = None
         self.sector1_time: Optional[float] = None
@@ -106,6 +121,19 @@ class DriverState:
         self.is_retired: bool = False
         self.in_pit: bool = False
         self.pit_stops: int = 0
+        self.last_pit_duration: Optional[float] = None
+        self.last_pit_stop_duration: Optional[float] = None
+        self.last_pit_lap: Optional[int] = None
+        self.seconds_since_last_pit: Optional[float] = None
+        self.tyre_deg_rate: Optional[float] = None
+        self.tyre_pace_delta_5l: Optional[float] = None
+        self.tyre_deg_status: str = "WARMING"
+        self.tyre_clean_laps_in_window: int = 0
+        self.tyre_sc_filtered: bool = False
+        self._pit_entry_session_time: Optional[float] = None
+        self._last_pit_exit_session_time: Optional[float] = None
+        self._last_pit_exit_ts: Optional[float] = None
+        self._last_interval_ts: Optional[float] = None
         self.status: str = "active"
         self.retirement_lap: Optional[int] = None
         self.retirement_time: Optional[float] = None
@@ -150,8 +178,12 @@ class DriverState:
         self.latest_position = tick
 
     def to_leaderboard_entry(self) -> LeaderboardEntry:
-        gap_fmt = "OUT" if self.is_retired else format_gap(self.gap_to_leader, self.current_position)
-        int_fmt = "OUT" if self.is_retired else format_interval(self.interval_ahead, self.current_position)
+        if self.is_retired:
+            gap_fmt = "OUT"
+            int_fmt = "OUT"
+        else:
+            gap_fmt = self.gap_to_leader_formatted or format_gap(self.gap_to_leader, self.current_position)
+            int_fmt = self.interval_ahead_formatted or format_interval(self.interval_ahead, self.current_position)
         return LeaderboardEntry(
             position=self.current_position,
             driver_number=self.driver_number,
@@ -165,6 +197,15 @@ class DriverState:
             tyre_age_laps=self.tyre_age_laps,
             in_pit=self.in_pit,
             pit_stops=self.pit_stops,
+            last_pit_duration=self.last_pit_duration,
+            last_pit_stop_duration=self.last_pit_stop_duration,
+            last_pit_lap=self.last_pit_lap,
+            seconds_since_last_pit=self.seconds_since_last_pit,
+            tyre_deg_rate=self.tyre_deg_rate,
+            tyre_pace_delta_5l=self.tyre_pace_delta_5l,
+            tyre_deg_status=self.tyre_deg_status,
+            tyre_clean_laps_in_window=self.tyre_clean_laps_in_window,
+            tyre_sc_filtered=self.tyre_sc_filtered,
             last_lap_time=self.last_lap_time,
             last_lap_time_formatted=format_lap_time(self.last_lap_time),
             is_retired=self.is_retired,

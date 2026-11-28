@@ -104,12 +104,44 @@ async def get_active_and_upcoming(request: Request):
             circuit="Circuit of the Americas",
             session_key=state.session_key,
         )
+    elif state and state.session_key in (11405, 11406, 11407):
+        p_map = {11405: 1, 11406: 2, 11407: 3}
+        p_num = p_map.get(state.session_key, 3)
+        latest_completed = CompletedSessionInfo(
+            id=f"brazil-2026-p{p_num}",
+            name=f"São Paulo Grand Prix (Practice {p_num})",
+            circuit="Interlagos",
+            session_key=state.session_key,
+        )
+    elif state and state.session_key in (11413, 11414, 11415):
+        p_map = {11413: 1, 11414: 2, 11415: 3}
+        p_num = p_map.get(state.session_key, 3)
+        latest_completed = CompletedSessionInfo(
+            id=f"las-vegas-2026-p{p_num}",
+            name=f"Las Vegas Grand Prix (Practice {p_num})",
+            circuit="Las Vegas Strip Circuit",
+            session_key=state.session_key,
+        )
+    elif state and state.session_key == 11420:
+        latest_completed = CompletedSessionInfo(
+            id="las-vegas-2026",
+            name="Las Vegas Grand Prix",
+            circuit="Las Vegas Strip Circuit",
+            session_key=11420,
+        )
+    elif state and state.session_key == 11412:
+        latest_completed = CompletedSessionInfo(
+            id="brazil-2026",
+            name="São Paulo Grand Prix",
+            circuit="Interlagos",
+            session_key=11412,
+        )
     else:
         latest_completed = CompletedSessionInfo(
-            id="austin-2026-p1",
-            name="United States Grand Prix (Practice 1)",
-            circuit="Circuit of the Americas",
-            session_key=11389,
+            id="las-vegas-2026-p3",
+            name="Las Vegas Grand Prix (Practice 3)",
+            circuit="Las Vegas Strip Circuit",
+            session_key=11415,
         )
 
     return ActiveUpcomingCalendarResponse(

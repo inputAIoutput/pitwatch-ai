@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timezone
 import math
-from typing import AsyncIterator, Dict, List, Optional, Union
+from typing import Any, AsyncIterator, Dict, List, Optional, Union
 from pitwatch.ingestion.source import PlaybackController, PlaybackState, SessionSource
 from pitwatch.models.frame import (
     CarPositionTick,
@@ -72,6 +72,19 @@ class HistoricalReplaySource(SessionSource):
                 if self.state.drivers and len(latest_positions) >= len(self.state.drivers) and len(latest_telemetry) >= len(self.state.drivers):
                     break
 
+            # When seeking to the very start (e.g. Lap 1 / idx near 0), also scan a short lookahead window
+            # (up to 25 frames / 5 seconds) to seed any driver whose first sample lands just after idx.
+            if not self.state.drivers or len(latest_positions) < len(self.state.drivers):
+                lookahead_limit = min(len(self.frames), idx + 25)
+                for i in range(idx + 1, lookahead_limit):
+                    f = self.frames[i]
+                    for p in f.positions:
+                        if p.driver_number not in latest_positions:
+                            latest_positions[p.driver_number] = p
+                    for t in f.telemetry:
+                        if t.driver_number not in latest_telemetry:
+                            latest_telemetry[t.driver_number] = t
+
             target_f = self.frames[idx]
             consolidated_frame = ReplayFrame(
                 session_time=target_f.session_time,
@@ -98,6 +111,8 @@ class HistoricalReplaySource(SessionSource):
         self.seek_to(target_time)
         if self.state is not None:
             self.state.current_lap = lap_number
+        if self.controller.state == PlaybackState.STOPPED:
+            self.controller.play()
 
     def bind_state(self, state) -> None:
         self.state = state
@@ -181,7 +196,7 @@ class HistoricalReplaySource(SessionSource):
             radio_data=radio_raw,
             step=time_step,
             laps_data=laps_raw,
-            start_lap=start_lap,
+            start_lap=1 if start_lap is not None else None,
         )
         source = cls(frames=frames, time_step=time_step)
 
@@ -197,12 +212,12 @@ class HistoricalReplaySource(SessionSource):
                         pass
             lap_start_times: Dict[int, float] = {}
             for l_num, starts in sorted(laps_by_num.items()):
-                if l_num == 1:
-                    lap_start_times[1] = 0.0
-                else:
-                    earliest = min(starts).timestamp()
-                    lap_start_times[l_num] = max(0.0, round(earliest - start_ts, 3))
+                earliest = min(starts).timestamp()
+                lap_start_times[l_num] = max(0.0, round(earliest - start_ts, 3))
             source.lap_start_times = lap_start_times
+
+        if start_lap is not None and start_lap > 1:
+            source.seek_to_lap(start_lap)
 
         return source
 
@@ -255,6 +270,12 @@ class HistoricalReplaySource(SessionSource):
                 parsed_locations = [(dt, loc) for dt, loc in parsed_locations if dt >= target_start]
                 if not parsed_locations:
                     return []
+        elif parsed_laps and parsed_locations:
+            earliest_lap_start = min(l["start"] for l in parsed_laps)
+            if (earliest_lap_start - parsed_locations[0][0]).total_seconds() > 300.0:
+                trimmed = [(dt, loc) for dt, loc in parsed_locations if dt >= earliest_lap_start]
+                if trimmed:
+                    parsed_locations = trimmed
 
         start_time = parsed_locations[0][0]
         end_time = parsed_locations[-1][0]
@@ -267,7 +288,8 @@ class HistoricalReplaySource(SessionSource):
         bucket_telemetry: List[Dict[int, TelemetryTick]] = [{} for _ in range(num_buckets)]
         bucket_radio: List[List[RadioEventTick]] = [[] for _ in range(num_buckets)]
 
-        # 1. Bucket locations (keep latest position per driver per bucket)
+        # 1. Bucket locations and resample onto uniform `step` timestamps per driver
+        driver_loc_series: Dict[int, List[ tuple ]] = {}
         for dt, loc in parsed_locations:
             offset = (dt - start_time).total_seconds()
             if offset < 0.0:
@@ -276,6 +298,9 @@ class HistoricalReplaySource(SessionSource):
             drv = int(loc["driver_number"])
 
             # Determine lap progress
+            raw_x = float(loc.get("x", 0.0))
+            raw_y = float(loc.get("y", 0.0))
+            raw_z = float(loc.get("z", 0.0))
             prog = None
             if "progress" in loc and loc["progress"] is not None:
                 prog = float(loc["progress"])
@@ -293,11 +318,76 @@ class HistoricalReplaySource(SessionSource):
 
             bucket_positions[bucket_idx][drv] = CarPositionTick(
                 driver_number=drv,
-                x=float(loc.get("x", 0.0)),
-                y=float(loc.get("y", 0.0)),
-                z=float(loc.get("z", 0.0)),
+                x=raw_x,
+                y=raw_y,
+                z=raw_z,
                 progress=prog,
             )
+            driver_loc_series.setdefault(drv, []).append((offset, raw_x, raw_y, raw_z, prog))
+
+        # Resample each driver's irregular (~3.7 Hz) GPS points onto exact `b * step` (5 Hz) bucket timestamps
+        for drv, pts in driver_loc_series.items():
+            if len(pts) < 2:
+                continue
+            for idx_p in range(len(pts) - 1):
+                t0, x0, y0, z0, p0 = pts[idx_p]
+                t1, x1, y1, z1, p1 = pts[idx_p + 1]
+                dt_seg = t1 - t0
+                if dt_seg <= 1e-6 or dt_seg > 2.5:
+                    continue
+                b_start = max(0, int(math.ceil(t0 / step)))
+                b_end = min(num_buckets - 1, int(math.floor(t1 / step)))
+                for b in range(b_start, b_end + 1):
+                    tb = b * step
+                    alpha = (tb - t0) / dt_seg
+                    ix = x0 + (x1 - x0) * alpha
+                    iy = y0 + (y1 - y0) * alpha
+                    iz = z0 + (z1 - z0) * alpha
+                    if p0 is not None and p1 is not None:
+                        dp = p1 - p0
+                        if dp < -0.5:
+                            dp += 1.0
+                        elif dp > 0.5:
+                            dp -= 1.0
+                        ip = (p0 + dp * alpha) % 1.0
+                        if ip < 0.0:
+                            ip += 1.0
+                    else:
+                        ip = p0 if alpha < 0.5 else p1
+                    bucket_positions[b][drv] = CarPositionTick(
+                        driver_number=drv,
+                        x=ix,
+                        y=iy,
+                        z=iz,
+                        progress=ip,
+                    )
+
+            # Apply 3-pass symmetric zero-phase filter [1, 2, 3, 2, 1] / 9 to remove OpenF1 batch timestamp jitter
+            b_min = max(0, int(pts[0][0] / step))
+            b_max = min(num_buckets - 1, int(pts[-1][0] / step))
+            if b_max - b_min >= 6:
+                for _ in range(3):
+                    smoothed_xy: Dict[int, tuple] = {}
+                    for b in range(b_min + 2, b_max - 1):
+                        bm2 = bucket_positions[b - 2].get(drv)
+                        bm1 = bucket_positions[b - 1].get(drv)
+                        b0 = bucket_positions[b].get(drv)
+                        bp1 = bucket_positions[b + 1].get(drv)
+                        bp2 = bucket_positions[b + 2].get(drv)
+                        if bm2 and bm1 and b0 and bp1 and bp2:
+                            if math.hypot(bp2.x - bm2.x, bp2.y - bm2.y) < 800.0:
+                                sx = (bm2.x + 2.0 * bm1.x + 3.0 * b0.x + 2.0 * bp1.x + bp2.x) / 9.0
+                                sy = (bm2.y + 2.0 * bm1.y + 3.0 * b0.y + 2.0 * bp1.y + bp2.y) / 9.0
+                                smoothed_xy[b] = (sx, sy)
+                    for b, (sx, sy) in smoothed_xy.items():
+                        cur = bucket_positions[b][drv]
+                        bucket_positions[b][drv] = CarPositionTick(
+                            driver_number=drv,
+                            x=sx,
+                            y=sy,
+                            z=cur.z,
+                            progress=cur.progress,
+                        )
 
         # 2. Bucket car telemetry (keep latest per driver per bucket)
         for entry in car_data:
@@ -736,7 +826,7 @@ class HistoricalReplaySource(SessionSource):
         source.driver_list = driver_list_data
         return source
 
-    async def stream_frames(self, loop: bool = False) -> AsyncIterator[ReplayFrame]:
+    async def stream_frames(self, loop: bool = False, keep_alive: bool = False) -> AsyncIterator[ReplayFrame]:
         while True:
             while self._current_index < len(self.frames):
                 if self.controller.state == PlaybackState.STOPPED:
@@ -768,6 +858,10 @@ class HistoricalReplaySource(SessionSource):
                 delay = max(0.001, dt / speed)
                 await asyncio.sleep(delay)
 
-            if not loop or not self.frames:
-                break
-            self._current_index = 0
+            if loop and self.frames:
+                self._current_index = 0
+                continue
+            if keep_alive and self.frames and self.controller.state != PlaybackState.STOPPED:
+                await asyncio.sleep(0.1)
+                continue
+            break
